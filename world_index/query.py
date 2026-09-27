@@ -232,7 +232,10 @@ def facts_for(
         return _ambiguous(conn, candidates)
 
     entity = candidates[0]
-    sql = (f"SELECT quote, note_path, chunk_index, {_position_column(conn)}, layer, episode_order, "
+    # `id` is selected so the renderer can print it: it is what note_context
+    # and neighbors are addressed by, and nothing else in the output can be
+    # turned back into one.
+    sql = (f"SELECT id, quote, note_path, chunk_index, {_position_column(conn)}, layer, episode_order, "
            "COUNT(*) OVER() AS _total FROM facts WHERE entity_id = ?")
     params: list = [entity["id"]]
     if layer:
@@ -266,6 +269,56 @@ _APPEARS_IN_LAYER = (
     "UNION SELECT from_entity_id FROM relations WHERE layer = ? "
     "UNION SELECT to_entity_id FROM relations WHERE layer = ?)"
 )
+
+
+# Every column `neighbors` reports, for the target fact and its neighbours
+# alike. The entity name is joined in because it is what makes a neighbour
+# readable: a bare quote from the note next door says little about who it
+# was extracted about.
+def _fact_row_sql(conn: sqlite3.Connection) -> str:
+    return (
+        f"SELECT f.id, f.quote, f.note_path, f.chunk_index, {_position_column(conn)}, "
+        "       f.layer, f.episode_order, e.canonical_name, e.kind "
+        "FROM facts f JOIN entities e ON e.id = f.entity_id "
+    )
+
+
+def neighbors(conn: sqlite3.Connection, fact_id: int, n: int = 3) -> dict:
+    """The `n` facts extracted immediately before and after this one from the
+    same note, in document order.
+
+    Often enough on its own, and an order of magnitude cheaper than returning
+    text: if the facts either side of "stabbed her in the back" mention an
+    illusion, the question the quote raised is answered without opening a
+    file. Touches no filesystem at all — this is a query over data already
+    stored.
+
+    Document order within one note is (chunk_index, position): every fact
+    from a note shares an episode_order, so nothing else orders them. `id`
+    is the final tiebreak, which matters more than it looks — an unverified
+    quote has no position at all, and without it those facts would shuffle
+    between calls and the target could not be located in its own sequence.
+    """
+    row_sql = _fact_row_sql(conn)
+    target = conn.execute(row_sql + "WHERE f.id = ?", (fact_id,)).fetchone()
+    if target is None:
+        return {"found": False, "fact_id": fact_id}
+
+    rows = conn.execute(
+        row_sql + "WHERE f.note_path = ? "
+        "ORDER BY f.chunk_index, position IS NULL, position, f.id",
+        (target["note_path"],),
+    ).fetchall()
+    ordered = [dict(r) for r in rows]
+    idx = next(i for i, r in enumerate(ordered) if r["id"] == fact_id)
+    return {
+        "found": True,
+        "fact": dict(target),
+        "note_path": target["note_path"],
+        "before": ordered[max(0, idx - n):idx],
+        "after": ordered[idx + 1:idx + 1 + n],
+        "total_in_note": len(ordered),
+    }
 
 
 def search_names(
@@ -317,7 +370,7 @@ def search_names(
 def search(conn: sqlite3.Connection, text: str, kind: str | None = None, layer: str | None = None,
            limit: int = 20, offset: int = 0, include_inferred: bool = False) -> dict:
     sql = (
-        "SELECT f.quote, f.note_path, f.layer, f.episode_order, e.canonical_name, e.kind, "
+        "SELECT f.id, f.quote, f.note_path, f.layer, f.episode_order, e.canonical_name, e.kind, "
         "       COUNT(*) OVER() AS _total "
         "FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid JOIN entities e ON e.id = f.entity_id "
         "WHERE facts_fts MATCH ?"

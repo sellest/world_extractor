@@ -15,7 +15,8 @@ from world_index.build import build  # noqa: E402
 
 TOOLS = [
     "list_worlds", "select_world", "list_entities",
-    "who", "facts", "search", "related", "threads", "timeline", "where", "unexecuted",
+    "who", "facts", "search", "related", "threads", "timeline", "where",
+    "note_context", "read_note", "neighbors", "unexecuted",
 ]
 
 
@@ -173,3 +174,71 @@ def test_connections_are_cached_per_world(tmp_path):
     conn1 = s._conns["World A"]
     s.who("Alice")
     assert s._conns["World A"] is conn1
+
+
+# --- note-reading tools ---------------------------------------------------
+
+def _world_with_a_vault(tmp_path: Path, note_body: str) -> Path:
+    """A fully registered world — vault and out — since the note-reading tools
+    need the vault the indexer read, which a bare db path doesn't record."""
+    from world_index import worlds as registry
+    vault = tmp_path / "vault"
+    # the same note_path _build_db's fact cites, or every lookup is NOT_FOUND
+    note = vault / "chapters" / "01. Совет" / "01. Собрание.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(note_body, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    db = _build_db(tmp_path, "single")
+    db.replace(out / "world.db")
+    registry.save_registry({"W": {"vault": str(vault), "out": str(out)}})
+    return vault
+
+
+NOTE = "# Собрание\n\n## Планы\n\nКапитан отряда стоял у окна.\n"
+
+
+def test_note_context_returns_the_heading_path(tmp_path):
+    _world_with_a_vault(tmp_path, NOTE)
+    fact_id = _one_fact_id(tmp_path)
+    out = s.note_context([fact_id])
+    assert "Планы" in out
+    assert "Капитан отряда" in out
+
+
+def _one_fact_id(tmp_path: Path) -> int:
+    conn = sqlite3.connect(tmp_path / "out" / "world.db")
+    return conn.execute("SELECT id FROM facts LIMIT 1").fetchone()[0]
+
+
+def test_note_context_rejects_an_unknown_scope(tmp_path):
+    _world_with_a_vault(tmp_path, NOTE)
+    assert "invalid scope" in s.note_context([1], scope="sideways")
+
+
+def test_note_context_says_so_when_the_world_records_no_vault(db):
+    """A $WORLD_DB-only world has a database but no vault. That has to read as
+    a plain message, not a traceback, since nothing can be read without it."""
+    out = s.note_context([1])
+    assert "no vault" in out
+    assert "Traceback" not in out
+
+
+def test_read_note_pages_a_note(tmp_path):
+    _world_with_a_vault(tmp_path, NOTE)
+    out = s.read_note("chapters/01. Совет/01. Собрание.md")
+    assert "Капитан отряда стоял у окна." in out
+
+
+def test_read_note_names_a_missing_note(tmp_path):
+    _world_with_a_vault(tmp_path, NOTE)
+    out = s.read_note("chapters/nope.md")
+    assert "NOTE_NOT_FOUND" in out
+
+
+def test_neighbors_output_matches_the_renderer(db):
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    from world_index import query as q
+    fact_id = conn.execute("SELECT id FROM facts LIMIT 1").fetchone()["id"]
+    assert s.neighbors(fact_id) == render.render_neighbors(q.neighbors(conn, fact_id))

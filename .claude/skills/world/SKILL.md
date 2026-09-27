@@ -13,7 +13,7 @@ A SQLite index built from the world's Obsidian vault (both its canon notes
 and its account notes), queried through a small CLI. Every answer it gives is a
 verbatim quote from a note plus a `[[note path]]` citation and a layer tag.
 
-(For the Claude **desktop app** — no terminal — the same eight queries are
+(For the Claude **desktop app** — no terminal — the same queries are
 available as MCP tools; see `world_index/MCP_README.md`. This skill is the
 Claude Code path.)
 
@@ -24,6 +24,11 @@ vault notes directly to answer a lore question.** The CLI is the only interface
 that resolves aliases correctly, tags every fact with the layer it came from,
 and cites its sources. Reading the raw data instead will mix layers, miss
 aliases, and produce uncited claims.
+
+That includes note text: when a quote needs its surroundings, `note-context`
+and `read-note` are how a note gets read. They resolve the path against the
+vault the index was built from, and say so when it no longer exists — opening
+the file yourself silently reads whatever is there now.
 
 Two more rules that follow from how the data is shaped:
 
@@ -137,8 +142,8 @@ picked from `list` or an earlier ambiguous result) instead of by name.
 $ python -m world_index.cli facts "Элдрион Касра" --layer canon --limit 3
 # Facts: Элдрион Касра
 
-- "Магические чувства Элдриона обнаруживают следы разложения Элланиата на Каладвене" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:1204
-- "Элдрион закрывает разлом" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:3870
+- "Магические чувства Элдриона обнаруживают следы разложения Элланиата на Каладвене" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:1204 #f4471
+- "Элдрион закрывает разлом" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:3870 #f4472
 … showing 1-3 of 61 — next page: offset 3
 ```
 
@@ -155,9 +160,15 @@ one answer, which is already ordered; it's there to merge several answers into
 one chronology. Facts whose quote the model paraphrased can't be located, carry
 no key, and sort last.
 
-Chunks follow the note's own headings, not a size limit — a heading section
-becomes a chunk, subdivided only if that one section is enormous. A note with no
-headings is a single chunk, so its offsets run straight through.
+The offset is into the normalized *chunk*, not the file, so it cannot be used
+to seek into a note — use `note-context` for that.
+
+Chunks follow the note's own headings and a size budget (2,500 characters as of
+the 2026-09-26 re-extraction), whichever cuts first, so most notes of any length
+are several chunks.
+
+The `#f4471` at the end of a line is the **fact id**. Pass it to `neighbors` or
+`note-context` when a quote needs checking against the note it came from.
 
 ### search — fact quotes and entity names (Cyrillic works)
 
@@ -264,6 +275,92 @@ $ python -m world_index.cli where "Элдрион Касра" --layer canon --li
 
 Flags: `--id N` (instead of the name argument), `--layer`, `--kind`, `--limit`, `--offset`.
 
+### neighbors — what was recorded either side of one fact
+
+```
+$ python -m world_index.cli neighbors 25728 -n 1
+# Around fact 25728
+
+[[chapters/2. Возвращение Тиамат/08. Освобождая Штормрек/Зулькират.md]] (canon) — 103 fact(s) extracted from this note
+
+- Шаррут (character): "Финальная схватка с Шаррут происходит возле Лунного Колодца" · 2:248 #f6034
+**>** Каладвен сражается с Шаррутом … (event): "Финальная схватка с Шаррут происходит возле Лунного Колодца в скрытой пещере под островом." · 2:248 #f25728
+- Каладвен сражается с Шаррутом … (event): "Финальная схватка …" · 2:248 #f25730
+```
+
+The facts extracted just before and after this one **from the same note**, in
+document order, with the target marked `**>**`. Flags: `-n N` (how many each
+side, default 3).
+
+Reach for this first when a quote reads oddly: it touches no files and the
+neighbouring facts usually settle what kind of text the quote is. Only when they
+don't is `note-context` worth the tokens.
+
+### note-context — the part of the note a quote came from
+
+```
+$ python -m world_index.cli note-context 533
+# Note context (1 fact(s))
+
+## fact 533 — [[chapters/…/03. Потенциальные сценарии штурма.md]] (canon)
+Frontmatter: id: 1bb3cd10…, type: chapters, name: Потенциальные сценарии штурма, finished: True, Order number: 3
+Heading path: Потенциальные сценарии штурма > Chapter content > Сценарий 1: Идти напролом (полный штурм)
+(section)
+
+Каладвен штурмует крепость во всеоружии, полагаясь на грубую силу…
+```
+
+**This is how you tell a recorded event from a planned one.** The quote alone
+cannot say which it is; `Heading path: … > Сценарий 1` can. Takes up to 20 fact
+ids at once — batch them, it is one round trip either way.
+
+Flags: `--scope section|window` (default `section`), `--window-chars N`
+(default 1200), `--vault PATH` (override the world's own vault root).
+
+Reading the output:
+
+- **`(section)` vs `(window)`** — a section is the author's own unit, bounded by
+  their headings. A window is a bounded excerpt, used when the section runs past
+  4,000 characters or the note has no headings at all. The line always says
+  which you got.
+- **`Heading path`** — outermost first; `(no enclosing heading)` when the quote
+  sits above the first one. An entry wrapped in asterisks
+  (`**Событие 3: Раскрытие плана**`) is an all-bold line the author used as a
+  separator rather than a `#` heading — usually a heading in all but syntax,
+  but read it as the weaker signal of the two.
+- **quote no longer in the note** — the entry says so instead of showing a
+  location. If the quote *was* verbatim at build time, the note has been edited
+  since and that fact is no longer evidenced; if it never was, the wording is
+  the extractor's own. The two are reported differently, and they mean
+  different things.
+- **several occurrences** — every one comes back as its own `occurrence N` with
+  its own heading path. None is picked as the real one; that is deliberate.
+- **withheld entries** — a big batch can exhaust the 24,000-character response
+  budget. Those entries still name their note and say the text was withheld;
+  re-ask for them on their own.
+
+### read-note — a whole note, paged
+
+```
+$ python -m world_index.cli read-note "chapters/…/03. Потенциальные сценарии штурма.md" --chars 200
+# chapters/…/03. Потенциальные сценарии штурма.md
+Frontmatter: id: 1bb3cd10…, type: chapters, name: Потенциальные сценарии штурма
+Characters 0–200 of 12127
+
+# Потенциальные сценарии штурма
+## Chapter content
+###### Сценарий 1: Идти напролом (полный штурм)
+…
+… 11927 character(s) left — next page: offset 200
+```
+
+For reading a document end to end — a chapter plan or a status note before a
+session — rather than a quote at a time. `path` is the note path as printed
+inside any `[[link]]`. Flags: `--chars N` (page size, default 8000), `--offset N`
+(where to start), `--vault PATH`.
+
+`--chars`, not `--limit`: the shared `--limit` counts rows and defaults to 20.
+
 ### unexecuted — plan facts with no matching canon fact
 
 ```
@@ -315,3 +412,16 @@ Always empty in this corpus (no `plan`-layer data). Flags: `--entity NAME`
 - **Role-synonym sprawl.** A major character's `who` / `--json` carries dozens
   of near-duplicate `role` strings ("персонаж" / "персонажи" / "главный
   персонаж"). Same cause. Read them as a rough cloud, not a list.
+- **A `**bold**` entry in a heading path is a separator, not necessarily a
+  heading.** Most notes here carry their real structure in all-bold lines
+  rather than `#` headings — 276 of 509 notes have only the two headings the
+  template gives them (`# Title`, `## Chapter content`). `note-context` treats
+  an all-bold line as a section boundary and keeps it in the heading path with
+  its asterisks, so `… > Chapter content > **Событие 3: Раскрытие плана**` tells
+  you the last step came from the author's bold convention. Usually that is a
+  heading in all but syntax; occasionally it is just a divider. Weigh it
+  accordingly — a `#` heading is the stronger signal.
+- **A very short bold block returns a window, not its own section.** Its label
+  still appears in the heading path, but two lines of text answer nothing, so
+  the text widens to a window around the quote. `(window)` on the output says
+  so.

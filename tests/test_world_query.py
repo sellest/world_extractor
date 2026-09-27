@@ -635,3 +635,86 @@ def test_a_database_built_before_the_flag_still_answers():
     conn.commit()
     assert [r["canonical_name"] for r in q.list_entities(conn, kind="character")["results"]] == ["Неронвейн"]
     assert [e["canonical_name"] for e in q.search(conn, "Неронвейн")["entities"]] == ["Неронвейн"]
+
+
+# --- neighbors (R3.2) -----------------------------------------------------
+
+def _db_with_one_notes_facts() -> sqlite3.Connection:
+    """Six facts in one note plus one in another, positioned out of insert
+    order so the ordering under test is actually exercised."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    create_schema(conn)
+    conn.execute("INSERT INTO entities (id, canonical_name, kind) VALUES (1, 'Каладвен', 'character')")
+    conn.execute("INSERT INTO entities (id, canonical_name, kind) VALUES (2, 'Иллиндра', 'character')")
+    for path in ("note.md", "other.md"):
+        conn.execute("INSERT INTO notes (note_path, layer, title) VALUES (?, 'canon', ?)", (path, path))
+    rows = [
+        (1, 1, "пятая", "note.md", 1, 50),
+        (2, 2, "первая", "note.md", 0, 10),
+        (3, 1, "третья", "note.md", 0, 30),
+        (4, 2, "вторая", "note.md", 0, 20),
+        (5, 1, "четвёртая", "note.md", 1, 5),
+        (6, 2, "без позиции", "note.md", 1, None),
+        (7, 1, "в другой заметке", "other.md", 0, 0),
+    ]
+    for fact_id, entity_id, quote, note_path, chunk, position in rows:
+        conn.execute(
+            "INSERT INTO facts (id, entity_id, quote, note_path, chunk_index, position, layer) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'canon')",
+            (fact_id, entity_id, quote, note_path, chunk, position))
+    conn.commit()
+    return conn
+
+
+def test_neighbors_returns_document_order_around_the_fact():
+    result = q.neighbors(_db_with_one_notes_facts(), 3, n=2)
+    assert result["found"] is True
+    assert [f["quote"] for f in result["before"]] == ["первая", "вторая"]
+    assert [f["quote"] for f in result["after"]] == ["четвёртая", "пятая"]
+    assert result["fact"]["quote"] == "третья"
+
+
+def test_neighbors_names_the_entity_each_quote_is_about():
+    result = q.neighbors(_db_with_one_notes_facts(), 3, n=1)
+    assert result["before"][0]["canonical_name"] == "Иллиндра"
+    assert result["fact"]["canonical_name"] == "Каладвен"
+
+
+def test_neighbors_never_crosses_into_another_note():
+    result = q.neighbors(_db_with_one_notes_facts(), 6, n=5)
+    assert result["total_in_note"] == 6
+    assert all(f["note_path"] == "note.md" for f in result["before"] + result["after"])
+    assert result["after"] == []  # last in its note
+
+
+def test_neighbors_orders_a_positionless_fact_last_in_its_chunk():
+    """An unverified quote has no position at all; without the id tiebreak it
+    would shuffle between calls and the target could not be located."""
+    result = q.neighbors(_db_with_one_notes_facts(), 1, n=3)
+    assert [f["quote"] for f in result["after"]] == ["без позиции"]
+
+
+def test_neighbors_clamps_at_the_start_of_a_note():
+    result = q.neighbors(_db_with_one_notes_facts(), 2, n=3)
+    assert result["before"] == []
+    assert len(result["after"]) == 3
+
+
+def test_neighbors_reports_an_unknown_fact_id():
+    result = q.neighbors(_db_with_one_notes_facts(), 4242)
+    assert result == {"found": False, "fact_id": 4242}
+
+
+def test_neighbors_works_without_a_position_column():
+    conn = _db_with_one_notes_facts()
+    conn.execute("ALTER TABLE facts DROP COLUMN position")
+    conn.commit()
+    result = q.neighbors(conn, 3, n=1)
+    assert result["found"] is True
+    assert result["total_in_note"] == 6
+
+
+def test_facts_and_search_carry_the_fact_id(conn):
+    assert all("id" in f for f in q.facts_for(conn, "Каладвен")["facts"])
+    assert all("id" in r for r in q.search(conn, "капитан")["results"])

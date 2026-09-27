@@ -1,0 +1,19 @@
+# LF everywhere, in the repository and in the working tree.
+#
+# `core.autocrlf=true` is set on this machine, which asks git to check files
+# out with CRLF. Every file here is already LF on disk and LF in the index, so
+# git warned "LF will be replaced by CRLF the next time Git touches it" on
+# every command that touched one — ten lines of noise per `git diff`.
+#
+# `eol=lf` states what is already true instead of converting anything: nothing
+# on disk changes, and the warnings stop. Plain `text=auto` would NOT do this —
+# it defers to core.autocrlf and would rewrite every file to CRLF on the next
+# checkout.
+* text=auto eol=lf
+
+# Not text: keep git out of them entirely.
+*.db binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary

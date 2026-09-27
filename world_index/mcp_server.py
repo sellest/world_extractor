@@ -29,9 +29,11 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from . import note_context as nc
 from . import worlds as registry
 from . import query as q
 from . import render
+from . import source_extraction as se
 from .cli import _check_staleness
 
 VALID_LAYERS = {"plan", "canon", "account", "reference"}
@@ -86,6 +88,17 @@ def _connect(name: str | None = None) -> sqlite3.Connection:
 
     _active_world = name
     return _conns[name]
+
+
+def _vault(name: str | None = None) -> Path:
+    """The vault root for the world a note-reading tool is about to read.
+
+    Goes through _connect first so the world is resolved and recorded exactly
+    as it is for every other tool — the vault has to belong to the same world
+    the fact ids were looked up in, or the paths won't match.
+    """
+    _connect(name)
+    return registry.resolve_vault(_active_world)
 
 
 def _bad_enum(layer: str | None, kind: str | None) -> str | None:
@@ -250,6 +263,77 @@ def where(name: str | None = None, id: int | None = None, world: str | None = No
     return _bad_enum(layer, kind) or render.render_where(
         q.where(_connect(world), name, id=id, layer=layer, kind=kind, limit=limit, offset=offset), name
     )
+
+
+@mcp.tool()
+def note_context(fact_ids: list[int], scope: str = "section", window_chars: int = 1200,
+                 world: str | None = None) -> str:
+    """The part of the source note each fact's quote was extracted from, with
+    the chain of headings it sits under. Pass the `#fN` ids printed after
+    quotes by facts/search — up to 20 at once, and batching them is the point.
+
+    Call this when a quote is accurate as text but you cannot tell what kind of
+    text it is. The heading path alone usually settles it: a quote under
+    "Потенциальные сценарии" is a scenario someone planned, not something that
+    happened, and nothing in the quote itself says so. The returned text will
+    also show the few lines around it — whether the stabbing was real or an
+    illusion someone cast.
+
+    `scope="window"` returns a bounded excerpt instead of the enclosing
+    section; it is also used automatically when a section is too long or the
+    note has no headings at all (a journal written as continuous prose), and
+    `mode` in the output always says which you got.
+
+    Read the returned text as the note's own words. It is not summarised or
+    filtered, and where a quote occurs more than once every occurrence comes
+    back — none of them chosen over the others. Try `neighbors` first when all
+    you need is what was recorded either side of a fact: it costs far less and
+    touches no files."""
+    if scope not in ("section", "window"):
+        return f"invalid scope {scope!r}; use 'section' or 'window'"
+    try:
+        conn, vault = _connect(world), _vault(world)
+    except (registry.WorldLookupError, FileNotFoundError, ValueError) as e:
+        return str(e)
+    try:
+        result = nc.gather(conn, vault, fact_ids, scope=scope, window_chars=window_chars)
+    except ValueError as e:
+        return str(e)
+    return render.render_note_context(result)
+
+
+@mcp.tool()
+def read_note(path: str, offset: int = 0, limit: int = 8000, world: str | None = None) -> str:
+    """A whole note, paged, as it is written in the vault. `path` is the note
+    path printed inside a [[link]] by any other tool.
+
+    For reading a document end to end — a status note or a chapter plan before
+    a session — rather than a quote at a time. When you only need the context
+    around one fact, note_context is far cheaper. The footer gives the offset
+    to pass for the next page."""
+    try:
+        vault = _vault(world)
+    except (registry.WorldLookupError, FileNotFoundError, ValueError) as e:
+        return str(e)
+    try:
+        source = se.load_note(vault, path)
+    except se.SourceError as e:
+        return f"{e.code}: {path}" + (f" — tried {e.detail}" if e.detail else "")
+    return render.render_read_note(se.read_note(source, offset=offset, limit=limit))
+
+
+@mcp.tool()
+def neighbors(fact_id: int, n: int = 3, world: str | None = None) -> str:
+    """The facts extracted just before and just after one fact, from the same
+    note, in the order they were written. `fact_id` is the `#fN` printed after
+    a quote by facts/search.
+
+    Use this when a quote is accurate as text but you cannot tell what kind of
+    text it is — whether an event was played or merely planned, whether it
+    happened or was an illusion someone saw. The neighbouring facts usually
+    settle it, and this costs a fraction of reading the note. When they don't,
+    note_context returns the actual paragraph."""
+    return render.render_neighbors(q.neighbors(_connect(world), fact_id, n=n))
 
 
 @mcp.tool()

@@ -234,3 +234,49 @@ def test_the_next_page_starts_where_the_previous_one_stopped():
 def test_the_last_page_advertises_no_next_one():
     out = r.render_threads(_threads_result(3, offset=2))
     assert "next page" not in out  # nothing follows it, so nothing to point at
+
+
+# --- fact ids (note_context / neighbors addressability) -------------------
+
+def test_a_fact_line_carries_its_id():
+    result = {
+        "found": True, "ambiguous": False, "entity": {"canonical_name": "X"},
+        "facts": [{"id": 4471, "quote": "цитата", "note_path": "n.md", "chunk_index": 0,
+                   "position": 12, "layer": "canon", "episode_order": "01.01"}],
+        "truncated": False, "total": 1,
+    }
+    assert '- "цитата" — [[n.md]] (canon) · 0:12 #f4471' in r.render_facts(result, "X")
+
+
+def test_duplicate_quotes_still_collapse_despite_differing_ids():
+    """The ids differ, so deduping on the finished line would print all three.
+    The key is taken before the id is appended."""
+    fact = {"quote": "то же самое", "note_path": "n.md", "chunk_index": 0,
+            "layer": "canon", "episode_order": "01.01"}
+    result = {
+        "found": True, "ambiguous": False, "entity": {"canonical_name": "X"},
+        "facts": [{**fact, "id": 1}, {**fact, "id": 2}, {**fact, "id": 3}],
+        "truncated": False, "total": 3,
+    }
+    out = r.render_facts(result, "X")
+    assert out.count('- "то же самое"') == 1
+    assert "#f1" in out and "#f2" not in out  # the first one's id
+
+
+def test_a_database_without_fact_ids_renders_no_reference():
+    result = {
+        "found": True, "ambiguous": False, "entity": {"canonical_name": "X"},
+        "facts": [{"quote": "цитата", "note_path": "n.md", "chunk_index": 0,
+                   "layer": "canon", "episode_order": "01.01"}],
+        "truncated": False, "total": 1,
+    }
+    assert "#f" not in r.render_facts(result, "X")
+
+
+def test_search_lines_carry_the_id_too():
+    result = {
+        "results": [{"id": 77, "quote": "цитата", "note_path": "n.md", "layer": "canon",
+                     "canonical_name": "X", "kind": "character", "episode_order": None}],
+        "truncated": False, "total": 1, "query_terms": ["цитата"],
+    }
+    assert "#f77" in r.render_search(result, "цитата")

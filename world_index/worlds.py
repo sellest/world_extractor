@@ -180,6 +180,43 @@ def resolve_db(name: str | None = None, path: Path | None = None) -> Path:
     return next(iter(worlds.values()))
 
 
+def resolve_vault(name: str | None = None, path: Path | None = None) -> Path:
+    """The vault a world's notes come from — the same root the indexer read.
+
+    Anything that reads a note behind a fact needs this, and it is not in the
+    database: the build records which result/ folders it read, not the vault
+    those notes were extracted from. So it comes from the registry, which is
+    also what keeps the two in step when a vault moves.
+
+    Raises WorldLookupError for a legacy entry (a bare database path), which
+    records no vault at all. That has to be said rather than guessed — a
+    wrong root would report every note as missing.
+    """
+    entries = load_registry(path)
+    if not entries:
+        if os.environ.get("WORLD_DB"):
+            raise WorldLookupError(
+                "$WORLD_DB names a database but no vault — register the world in the "
+                "dashboard's World card so the notes behind its facts can be read"
+            )
+        raise WorldLookupError(NOTHING_REGISTERED)
+    if name is None:
+        if len(entries) > 1:
+            raise WorldLookupError(
+                f"more than one world registered — name one of: {', '.join(sorted(entries))}"
+            )
+        name = next(iter(entries))
+    elif name not in entries:
+        raise WorldLookupError(f"unknown world {name!r}; registered: {', '.join(sorted(entries))}")
+    paths = entry_paths(entries[name])
+    if paths is None:
+        raise WorldLookupError(
+            f"world {name!r} is registered as a bare database path with no vault — "
+            "re-save it in the dashboard's World card so its notes can be read"
+        )
+    return paths.vault
+
+
 def add_world(
     name: str, vault: Path, out: Path, sources: list[dict] | None = None, path: Path | None = None,
 ) -> dict[str, dict | str]:

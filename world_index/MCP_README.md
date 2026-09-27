@@ -1,7 +1,8 @@
 # world_index MCP server
 
 Exposes the eight world queries (`who`, `facts`, `search`, `related`,
-`threads`, `timeline`, `where`, `unexecuted`), `list_entities` (browse
+`threads`, `timeline`, `where`, `unexecuted`), the three source-checking
+tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
 without already knowing a name), and `list_worlds`/`select_world` as
 MCP tools so the **Claude desktop app** — plain chat, no terminal — can
 answer world questions.
@@ -95,12 +96,45 @@ result's own candidate list, and re-call with `id` to resolve it directly
 without re-triggering the ambiguity. `timeline` and `unexecuted` take
 `entity_id` the same way, alongside their existing `entity` filter.
 
+## Checking what a quote actually is
+
+A quote can be accurate as text and still be wrong as meaning, because the
+note around it says what kind of text it is — a recorded event, a scenario
+someone planned, an illusion a character saw. Three tools reach that context,
+cheapest first:
+
+- **`neighbors(fact_id)`** — the facts written just before and after this one
+  in the same note. No file access at all; usually enough. If the facts around
+  "stabbed her in the back" mention an illusion, the question is answered.
+- **`note_context(fact_ids)`** — the section of the note each quote sits in,
+  plus the chain of headings above it. Up to 20 ids per call, and batching is
+  the point. The heading path alone often settles it: a quote under
+  `Потенциальные сценарии > Сценарий 1` is a plan, and nothing in the quote
+  says so.
+- **`read_note(path)`** — a whole note, paged, for reading a chapter plan or a
+  status document end to end.
+
+`facts` and `search` print the id to pass, as `#fN` after each quote.
+`note_context` returns `mode: section|window` (a window when the section is
+too long, the note has no headings, or the enclosing block is too short to say
+anything) and `quote_found: false` when the quote is no longer in the note
+verbatim — which means the note was edited since the build and the fact is no
+longer evidenced.
+
+A heading-path entry wrapped in asterisks — `**Событие 3: Раскрытие плана**` —
+is an all-bold line the author used as a separator rather than a `#` heading.
+Most notes in this vault carry their structure that way, and it is usually a
+heading in all but syntax; treat it as the weaker of the two signals.
+
 ## Standing rule for the model
 
 Same as the skill: **answer world questions only from these tools.** Do not
-read the vault notes, the JSON, or `world.db` directly — the tools are what
-resolve aliases, tag each fact with its layer, and cite sources. Quote; don't
-paraphrase loosely. Geography and affiliation come only from tool output.
+open the vault notes, the JSON, or `world.db` yourself — the tools are what
+resolve aliases, tag each fact with its layer, and cite sources. That includes
+note text: `note_context` and `read_note` are how a note gets read, because
+they resolve the path against the vault the index was built from and say so
+when it no longer exists. Quote; don't paraphrase loosely. Geography and
+affiliation come only from tool output.
 
 ## Notes
 

@@ -16,9 +16,11 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from . import note_context as nc
 from . import worlds
 from . import query as q
 from . import render
+from . import source_extraction as se
 
 
 def _check_staleness(conn: sqlite3.Connection) -> None:
@@ -98,6 +100,51 @@ def cmd_unexecuted(conn: sqlite3.Connection, args) -> int:
     return 0
 
 
+def _vault_for(args) -> Path:
+    if args.vault:
+        return args.vault
+    try:
+        return worlds.resolve_vault(args.world)
+    except worlds.WorldLookupError as e:
+        print(f"error: {e} (or pass --vault)", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_note_context(conn: sqlite3.Connection, args) -> int:
+    try:
+        result = nc.gather(conn, _vault_for(args), args.fact_ids, scope=args.scope,
+                           window_chars=args.window_chars)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(render.render_note_context(result))
+    return 0
+
+
+def _load_note(args) -> se.NoteSource:
+    """Shared by the rendered and the --json path, so a missing note reads the
+    same either way — it is a normal outcome here, not a crash."""
+    try:
+        return se.load_note(_vault_for(args), args.path)
+    except se.SourceError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_read_note(conn: sqlite3.Connection, args) -> int:
+    source = _load_note(args)
+    # --chars, not the shared --limit: that one defaults to 20 rows, which as
+    # a character count would page a note twenty characters at a time.
+    print(render.render_read_note(se.read_note(source, offset=args.offset, limit=args.chars)))
+    return 0
+
+
+def cmd_neighbors(conn: sqlite3.Connection, args) -> int:
+    result = q.neighbors(conn, args.fact_id, n=args.n)
+    print(render.render_neighbors(result))
+    return 0 if result.get("found") else 1
+
+
 def cmd_list(conn: sqlite3.Connection, args) -> int:
     result = q.list_entities(conn, kind=args.kind, layer=args.layer, limit=args.limit, offset=args.offset,
                              include_inferred=args.inferred)
@@ -126,6 +173,8 @@ def main() -> None:
     common_top = argparse.ArgumentParser(add_help=False)
     common_top.add_argument("--db", type=Path, default=None, help="database file; overrides --world")
     common_top.add_argument("--world", default=None, help="a registered world's name")
+    common_top.add_argument("--vault", type=Path, default=None,
+                            help="vault root for note-reading commands; defaults to the world's own")
     common_top.add_argument("--json", action="store_true", default=False)
     common_top.add_argument("--limit", type=int, default=20)
     common_top.add_argument("--offset", type=int, default=0, help="skip this many results — the next page after a truncated one")
@@ -134,6 +183,7 @@ def main() -> None:
     common_sub = argparse.ArgumentParser(add_help=False)
     common_sub.add_argument("--db", type=Path, default=argparse.SUPPRESS)
     common_sub.add_argument("--world", default=argparse.SUPPRESS)
+    common_sub.add_argument("--vault", type=Path, default=argparse.SUPPRESS)
     common_sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     common_sub.add_argument("--limit", type=int, default=argparse.SUPPRESS)
     common_sub.add_argument("--offset", type=int, default=argparse.SUPPRESS)
@@ -153,6 +203,16 @@ def main() -> None:
     p = sub.add_parser("where", parents=[common_sub]); p.add_argument("name", nargs="?"); p.add_argument("--id", type=int); p.add_argument("--layer"); p.add_argument("--kind")
     p = sub.add_parser("unexecuted", parents=[common_sub]); p.add_argument("--entity"); p.add_argument("--entity-id", dest="entity_id", type=int)
     p = sub.add_parser("list", parents=[common_sub]); p.add_argument("--kind"); p.add_argument("--layer"); p.add_argument("--inferred", action="store_true", help="also show entities nothing was extracted about (referenced only by a relationship)")
+    p = sub.add_parser("neighbors", parents=[common_sub], help="facts written either side of one fact in its own note")
+    p.add_argument("fact_id", type=int, help="a fact id, as printed after a quote as #fN")
+    p.add_argument("-n", type=int, default=3, help="how many facts to show on each side (default 3)")
+    p = sub.add_parser("note-context", parents=[common_sub], help="the note region each fact's quote came from")
+    p.add_argument("fact_ids", type=int, nargs="+", help="up to 20 fact ids, as printed after quotes as #fN")
+    p.add_argument("--scope", default="section", choices=("section", "window"))
+    p.add_argument("--window-chars", dest="window_chars", type=int, default=1200)
+    p = sub.add_parser("read-note", parents=[common_sub], help="a whole note, paged")
+    p.add_argument("path", help="note path as stored, e.g. journals/player_journal.md")
+    p.add_argument("--chars", type=int, default=8000, help="characters per page (default 8000)")
 
     args = parser.parse_args()
     valid_kinds = {"character", "location", "item", "faction", "event", "thread"}
@@ -180,7 +240,8 @@ def main() -> None:
     handlers = {
         "who": cmd_who, "facts": cmd_facts, "search": cmd_search, "related": cmd_related,
         "threads": cmd_threads, "timeline": cmd_timeline, "where": cmd_where, "unexecuted": cmd_unexecuted,
-        "list": cmd_list,
+        "list": cmd_list, "neighbors": cmd_neighbors,
+        "note-context": cmd_note_context, "read-note": cmd_read_note,
     }
 
     if args.json:
@@ -195,8 +256,17 @@ def main() -> None:
             "where": lambda: q.where(conn, args.name, id=args.id, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset),
             "unexecuted": lambda: q.unexecuted(conn, entity=args.entity, entity_id=args.entity_id, limit=args.limit, offset=args.offset),
             "list": lambda: q.list_entities(conn, kind=args.kind, layer=args.layer, limit=args.limit, offset=args.offset, include_inferred=getattr(args, "inferred", False)),
+            "neighbors": lambda: q.neighbors(conn, args.fact_id, n=args.n),
+            "note-context": lambda: nc.gather(conn, _vault_for(args), args.fact_ids,
+                                              scope=args.scope, window_chars=args.window_chars),
+            "read-note": lambda: se.read_note(_load_note(args), offset=args.offset, limit=args.chars),
         }
-        print(json.dumps(query_fns[args.command](), ensure_ascii=False, indent=2))
+        try:
+            payload = query_fns[args.command]()
+        except ValueError as e:  # e.g. more fact ids than note-context accepts
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         sys.exit(0)
 
     sys.exit(handlers[args.command](conn, args))
