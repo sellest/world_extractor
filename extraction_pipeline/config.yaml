@@ -1,0 +1,77 @@
+# Extraction pipeline configuration (World Vault Extraction, Phase 1).
+# See assignments/EXTRACTION_PIPELINE_SPEC.md for the requirements this
+# implements.
+
+vault_path: "D:\\DnD\\Campaigns\\Tyranny of Dragons\\Knowledge Base"
+output_path: "D:\\DnD\\Campaigns\\Tyranny of Dragons\\Knowledge Base\\Context"
+
+# R2.2 — excluded regardless of casing. THIS run's own output_path is
+# always excluded too, computed automatically — but a SIBLING output
+# folder under Context (e.g. Player_Journal while this run writes to
+# Master_Journal) is not, so "Context" is listed explicitly to keep any
+# run from ever re-ingesting another run's own generated .md files
+# (RUN_SUMMARY.md etc.) as if they were world notes.
+exclude_dirs:
+  - ".git"
+  - ".obsidian"
+  - "Attachments"
+  - "Templates"
+  - "Context"
+  - "journals"  # the player journal: extracted as its own run with --layer account
+
+# What a run extracts unless --layer says otherwise: "canon" (what's true
+# in the world) or "account" (what someone recorded or believes, e.g. a
+# player journal). It lands on every fact in the database.
+layer: "canon"
+
+provider: "openai"
+model: "gpt-6-luna"
+ollama_base_url: "http://localhost:11434"
+
+# R4.1 — num_ctx set explicitly. 32768 was chosen after measuring the real
+# vault: the longest note is ~19.4k tokens (estimated), so this covers
+# every note in the vault today with headroom, while fitting on a single
+# RTX 5090 (confirmed empirically: 28GB VRAM, 100% GPU, no CPU offload).
+num_ctx: 32768
+chars_per_token_estimate: 3.5
+
+# num_predict raised from 2048 after a real quarantine: a chapter-summary
+# note describing 9 characters x 3 facts each got cut off mid-JSON at the
+# old cap. context_reserve_tokens raised to match (prompt instructions +
+# num_predict + a safety margin), so num_ctx still comfortably covers
+# prompt + the largest note + this much headroom for generation.
+num_predict: 8192
+context_reserve_tokens: 9000
+keep_alive: "30m"
+seed: 42
+temperature: 0.0
+# Ollama's default (1.0) applies no repetition penalty, which at
+# temperature 0 lets the model loop on a repeated phrase until
+# num_predict cuts it off. 1.1 is a conservative value that discourages
+# that without meaningfully discouraging JSON's normal repeated keys.
+repeat_penalty: 1.1
+
+concurrency: 8
+min_note_chars: 200
+
+# Chunk size, in characters. Measured on the player journal: the same
+# document at the old context-derived budget (83k) gave 542 facts, at 6,000
+# gave 1,161, at 2,500 gave 1,769 — and facts about one character went 25 ->
+# 205 -> 425. Big chunks also blew the 16k output cap outright and lost the
+# whole unit. What limits a chunk is not how much the model can read; it's
+# how much it will bother to report from one call.
+max_chunk_chars: 2500
+
+# Order here doesn't strictly matter — runner.py always forces
+# "relationships" to run last, since it depends on "characters" having
+# already produced output for the same note/chunk.
+schemas:
+  - characters
+  - locations
+  - items
+  - factions
+  - events
+  - threads
+  - relationships
+
+prompts_dir: "prompts"

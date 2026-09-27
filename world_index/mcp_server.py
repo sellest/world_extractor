@@ -1,0 +1,271 @@
+"""
+MCP server exposing the world index to the Claude desktop app.
+
+Each tool is a thin wrapper: resolve the query through world_index.query,
+format it through world_index.render — the same rendering the CLI uses, so
+a tool result reads exactly like `python -m world_index.cli <cmd>` would.
+
+Multiple worlds: names and db paths come from the registry
+(world_index.worlds — see MCP_README.md for how the dashboard manages
+it). Call select_world(name) once at the start of a conversation; every
+other tool then runs against that world until select_world is called
+again, or pass world=... on any individual call to override it for just
+that call. With exactly one world registered (or none, falling back to
+WORLD_DB — the pre-multi-world behavior) select_world is optional:
+it's chosen automatically.
+
+Each world's database is opened read-only, once, and the connection
+reused. Staleness is checked at first connect and a warning goes to stderr
+(the app shows it as a server log); a stale answer is still returned.
+
+Setup: see world_index/MCP_README.md
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+from . import worlds as registry
+from . import query as q
+from . import render
+from .cli import _check_staleness
+
+VALID_LAYERS = {"plan", "canon", "account", "reference"}
+VALID_KINDS = {"character", "location", "item", "faction", "event", "thread"}
+
+mcp = FastMCP("world")
+_conns: dict[str, sqlite3.Connection] = {}
+_active_world: str | None = None
+
+
+def _resolve_worlds() -> dict[str, Path]:
+    """name -> db path: the registry, or a single implicit "default" from
+    $WORLD_DB when the registry is empty."""
+    return registry.available_dbs()
+
+
+def _connect(name: str | None = None) -> sqlite3.Connection:
+    """Opens (or reuses) the read-only connection for `name`, or for the
+    already-active world / the sole registered world if `name` is
+    omitted. Raises if no world can be resolved unambiguously, or if
+    the resolved world's database doesn't exist — both are meant to
+    surface as plain tool errors, same as any other bad input here."""
+    global _active_world
+    worlds = _resolve_worlds()
+    if not worlds:
+        raise ValueError(registry.NOTHING_REGISTERED)
+
+    if name is None:
+        if _active_world is not None:
+            name = _active_world
+        elif len(worlds) == 1:
+            name = next(iter(worlds))
+        else:
+            raise ValueError(
+                "no world selected — call select_world(name) first. "
+                f"Available: {', '.join(sorted(worlds))}"
+            )
+    elif name not in worlds:
+        raise ValueError(f"unknown world {name!r}; available: {', '.join(sorted(worlds))}")
+
+    if name not in _conns:
+        path = worlds[name]
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"no world database at {path} for world {name!r} — run "
+                f"`python -m world_index.build` or fix the registry entry"
+            )
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        _check_staleness(conn)
+        _conns[name] = conn
+
+    _active_world = name
+    return _conns[name]
+
+
+def _bad_enum(layer: str | None, kind: str | None) -> str | None:
+    if layer and layer not in VALID_LAYERS:
+        return f"invalid layer {layer!r}; use one of {sorted(VALID_LAYERS)}"
+    if kind and kind not in VALID_KINDS:
+        return f"invalid kind {kind!r}; use one of {sorted(VALID_KINDS)}"
+    return None
+
+
+@mcp.tool()
+def list_worlds() -> str:
+    """Names of every registered world, and which one (if any) is
+    currently active for this conversation. Call this if you don't already
+    know the world name, then select_world(name) — do this first,
+    before who/facts/search/etc., whenever more than one world is
+    registered."""
+    worlds = _resolve_worlds()
+    lines = [f"- {name}" + (" (active)" if name == _active_world else "") for name in sorted(worlds)]
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def select_world(name: str) -> str:
+    """Picks which world the rest of this conversation's queries run
+    against by default — call this once at the start of a conversation
+    whenever more than one world is registered (see list_worlds).
+    Every tool below also takes an optional world= argument that
+    overrides this for a single call."""
+    try:
+        _connect(name)
+    except (FileNotFoundError, ValueError) as e:
+        return str(e)
+    return f"Active world: {name}"
+
+
+@mcp.tool()
+def list_entities(world: str | None = None, kind: str | None = None, layer: str | None = None,
+                   limit: int = 100, offset: int = 0, inferred: bool = False) -> str:
+    """Enumerates entities — every character, location, event or thread (or
+    everything, unfiltered by kind) — for browsing what exists instead of
+    already knowing a name to look up. Each line shows [id N] and a fact
+    count; pass that id to who/facts/related/where to resolve it directly,
+    without needing its exact name.
+
+    Entities nothing was extracted about — named only by a relationship, so
+    they carry edges but no facts — are left out; pass inferred=true to
+    include them."""
+    return _bad_enum(layer, kind) or render.render_list(
+        q.list_entities(_connect(world), kind=kind, layer=layer, limit=limit, offset=offset,
+                        include_inferred=inferred), kind
+    )
+
+
+@mcp.tool()
+def who(name: str | None = None, id: int | None = None, world: str | None = None,
+        layer: str | None = None, kind: str | None = None) -> str:
+    """Identity card for a character/location/event/thread: observations, fact
+    count, last appearance. If the name is ambiguous the candidate list comes
+    back instead — re-call with id (from that list) to pick one directly, or
+    with layer ('canon' = what's true in the world, 'account' = what someone recorded or believes, e.g. player journals)
+    and/or kind ('character'/'location'/'event'/'thread') to narrow it."""
+    return _bad_enum(layer, kind) or render.render_who(
+        q.who(_connect(world), name, id=id, layer=layer, kind=kind), name
+    )
+
+
+@mcp.tool()
+def facts(name: str | None = None, id: int | None = None, world: str | None = None,
+          layer: str | None = None, kind: str | None = None, since: str | None = None, limit: int = 20, offset: int = 0) -> str:
+    """Every verified quote about an entity, in the order it was written —
+    chapter order across notes, and within one note the order the quotes
+    appear in the document. Each carries a [[note]] citation, a layer tag,
+    and where available a `chunk:offset` key: within the SAME note a larger
+    key means later; across notes compare by chapter instead. You only need
+    the key to merge two separate answers into one chronology — a single
+    answer is already in order. 'since' is an episode_order string like
+    '05.00'. Nothing is paraphrased — report what the quotes say. id works
+    instead of name, same as who."""
+    return _bad_enum(layer, kind) or render.render_facts(
+        q.facts_for(_connect(world), name, id=id, layer=layer, kind=kind, since=since, limit=limit, offset=offset), name
+    )
+
+
+@mcp.tool()
+def search(text: str, world: str | None = None, kind: str | None = None, layer: str | None = None,
+           limit: int = 20, offset: int = 0, inferred: bool = False) -> str:
+    """Full-text search over every fact quote (Cyrillic works), PLUS entities
+    whose own name or an alias contains the query — those are listed first,
+    separately, because a name is not a citation. The name match is a
+    substring, so a partial name finds it ("Лотар" -> "Валасраэ Лотари") and
+    so do digits written into an event's name. Bare multi-word queries are
+    OR-joined and ranked so quotes matching more of the words come first; a
+    partial-match line is tagged ⟨word⟩. Use a "quoted phrase", OR/AND/NOT/
+    NEAR, or prefix* for exact FTS control over the quote search (the name
+    match ignores that syntax and just looks for the words).
+
+    The name-match block leaves out entities nothing was extracted about —
+    named only by a relationship, so they carry edges but no facts. Pass
+    inferred=true to include them."""
+    return _bad_enum(layer, kind) or render.render_search(
+        q.search(_connect(world), text, kind=kind, layer=layer, limit=limit, offset=offset,
+                 include_inferred=inferred), text
+    )
+
+
+@mcp.tool()
+def related(name: str | None = None, id: int | None = None, world: str | None = None, depth: int = 1,
+            layer: str | None = None, kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
+    """Relationship edges touching an entity (depth 1, or 2 for one extra hop).
+    Locations carry no edges. id works instead of name, same as who."""
+    return _bad_enum(layer, kind) or render.render_related(
+        q.related(_connect(world), name, id=id, depth=depth, layer=layer, kind=kind, limit=limit, offset=offset), name
+    )
+
+
+@mcp.tool()
+def threads(world: str | None = None, status: str | None = None, stale_since: str | None = None,
+            limit: int = 20, offset: int = 0, unverified: bool = False) -> str:
+    """Open questions / mysteries / plot threads. 'status' filters (e.g. 'open',
+    'resolved'); 'stale_since' is an episode_order cutoff.
+
+    A thread whose quote could not be found verbatim in the note it cites is
+    left out by default: the quote is the only evidence a thread has. Pass
+    unverified=true to include them — they come back marked [unverified],
+    meaning the wording is the extractor's, not the notes'.
+
+    Output is capped, so a page usually ends short of 'limit' — raising it
+    changes nothing. The footer reports the window shown and the 'offset' to
+    pass for the next page."""
+    return render.render_threads(
+        q.threads(_connect(world), status=status, stale_since=stale_since, limit=limit, offset=offset,
+                  include_unverified=unverified)
+    )
+
+
+@mcp.tool()
+def timeline(world: str | None = None, from_episode: str | None = None, to_episode: str | None = None,
+             entity: str | None = None, entity_id: int | None = None, layer: str | None = None,
+             kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
+    """Events in reading order (NOT a calendar — the notes track no dates).
+    Events from numbered chapters come first, tagged with their chapter
+    position; events from a note with no chapter numbering are tagged
+    [unplaced] and ordered by where in their document they were written.
+    Citations carry a `chunk:offset` key, comparable within one note only.
+    Scope with from_episode/to_episode (e.g. '03.00'..'03.99' for chapter 3)
+    — a range asks about chapter-placed events only — or entity/entity_id
+    for events a given character was involved in (entity_id works instead
+    of entity)."""
+    return _bad_enum(layer, kind) or render.render_timeline(
+        q.timeline(_connect(world), from_=from_episode, to=to_episode, entity=entity, entity_id=entity_id,
+                   layer=layer, kind=kind, limit=limit, offset=offset),
+        entity,
+    )
+
+
+@mcp.tool()
+def where(name: str | None = None, id: int | None = None, world: str | None = None,
+          layer: str | None = None, kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
+    """Which notes mention an entity most, by fact count. id works instead of
+    name, same as who."""
+    return _bad_enum(layer, kind) or render.render_where(
+        q.where(_connect(world), name, id=id, layer=layer, kind=kind, limit=limit, offset=offset), name
+    )
+
+
+@mcp.tool()
+def unexecuted(world: str | None = None, entity: str | None = None, entity_id: int | None = None,
+               limit: int = 20, offset: int = 0) -> str:
+    """Plan-layer facts with no matching canon fact. Empty in this corpus (no
+    plan-layer data)."""
+    return render.render_unexecuted(
+        q.unexecuted(_connect(world), entity=entity, entity_id=entity_id, limit=limit, offset=offset), entity
+    )
+
+
+def main() -> None:
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
