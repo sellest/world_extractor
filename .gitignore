@@ -3,6 +3,9 @@
 __pycache__/
 *.py[cod]
 
+# Develpopment and build artifacts
+asssignments/
+
 # Test, coverage, and packaging output
 .pytest_cache/
 test_tmp*/
