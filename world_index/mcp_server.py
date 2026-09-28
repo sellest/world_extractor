@@ -29,6 +29,8 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from extraction_pipeline.layers import ALL_LAYERS
+
 from . import note_context as nc
 from . import worlds as registry
 from . import query as q
@@ -36,7 +38,7 @@ from . import render
 from . import source_extraction as se
 from .cli import _check_staleness
 
-VALID_LAYERS = {"plan", "canon", "account", "reference"}
+VALID_LAYERS = set(ALL_LAYERS)
 VALID_KINDS = {"character", "location", "item", "faction", "event", "thread"}
 
 mcp = FastMCP("world")

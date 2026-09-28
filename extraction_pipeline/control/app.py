@@ -25,8 +25,10 @@ from extraction_pipeline import alias_merge as am
 from extraction_pipeline import alias_review as ar
 from extraction_pipeline import api_keys
 from extraction_pipeline import combine_entities as ce
+from extraction_pipeline import layers
 from extraction_pipeline import list_names as ln
 from extraction_pipeline import merge as merge_mod
+from extraction_pipeline import pdf_convert
 from extraction_pipeline.config import load_settings
 from extraction_pipeline.control import finish_note as fn
 from extraction_pipeline.control import gpu
@@ -398,6 +400,47 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
             with ui.card().classes("w-full"):
                 ui.label("Add a job to the queue").classes("text-lg font-semibold")
                 extraction_target_label = ui.label("")
+
+                # A PDF is not a second kind of input to the extractor — it is
+                # converted to notes first, and the extractor only ever reads
+                # notes. That keeps chunking, heading paths, quote
+                # verification and note_context working unchanged, and leaves
+                # the converted text on disk where you can check what the
+                # model actually read.
+                source_type = ui.radio(
+                    {"notes": "Notes folder (.md)", "pdf": "PDF sourcebook"},
+                    value="notes", on_change=lambda: refresh_source_type(),
+                ).props("inline")
+
+                # Which PDF was last converted, and to where. Extraction is
+                # blocked until this matches the PDF currently selected —
+                # there is nothing for a run to read otherwise.
+                pdf_state: dict[str, str | None] = {"pdf": None, "folder": None}
+
+                with ui.card().classes("w-full bg-blue-50") as pdf_card:
+                    ui.label("Step 1 — convert the PDF to notes").classes("font-semibold")
+                    ui.label(
+                        "Writes one note per chapter into a folder inside the vault above, "
+                        "then extraction runs over those notes like any others."
+                    ).classes("text-sm")
+                    pdf_input = _path_input(
+                        "PDF file", mode="file", filetypes=[("PDF", "*.pdf")],
+                        on_pick=lambda: on_pdf_picked(),
+                    )
+                    pdf_title_input = ui.input("Book title — names the folder and tags every fact") \
+                        .classes("w-full")
+                    pdf_pages_row = ui.row().classes("w-full gap-2 flex-nowrap")
+                    with pdf_pages_row:
+                        pdf_first = ui.number("First page", value=1, format="%d").classes("grow")
+                        pdf_last = ui.number("Last page (blank = to the end)", value=None,
+                                             format="%d").classes("grow")
+                        pdf_offset = ui.number("Page-number offset", value=0, format="%d") \
+                            .classes("grow").tooltip(
+                                "Added to the PDF page number to get the number printed in the "
+                                "book, which differs when there is front matter")
+                    pdf_status = ui.label("").classes("text-sm")
+                    ui.button("Convert to Markdown", icon="picture_as_pdf",
+                              on_click=lambda: do_pdf_convert())
                 # use-chips: without it, a multi-select gives no visible feedback at all
                 # when you click an option — the value updates but nothing on screen
                 # shows what's selected.
@@ -408,9 +451,8 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                 # is made — nothing downstream can tell canon from account
                 # once the run is over.
                 layer_select = ui.select(
-                    {world_registry.CANON: "Canon — what's true in the world (e.g. GM notes)",
-                     world_registry.ACCOUNT: "Account — what someone recorded or believes (e.g. a player journal)"},
-                    label="These notes are", value=world_registry.CANON,
+                    layers.select_options(extractable_only=True),
+                    label="These notes are", value=layers.CANON,
                 ).classes("w-full")
                 schema_select = ui.select(
                     ALL_SCHEMAS, label="Schemas (default: all)", multiple=True,
@@ -456,9 +498,84 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                         return None
                     return p
 
+                def refresh_source_type() -> None:
+                    """Show the conversion step only for a PDF, and move the layer
+                    with it: a published sourcebook is almost never the GM's own
+                    notes, and a notes folder almost never reference material."""
+                    is_pdf = source_type.value == "pdf"
+                    pdf_card.set_visibility(is_pdf)
+                    if is_pdf and layer_select.value == layers.CANON:
+                        layer_select.set_value(layers.REFERENCE)
+                    elif not is_pdf and layer_select.value == layers.REFERENCE:
+                        layer_select.set_value(layers.CANON)
+
+                def _pdf_ready() -> bool:
+                    """Whether the PDF currently selected has been converted.
+
+                    The required step: a run reads notes, so until the book is
+                    converted there is literally nothing for it to read. Checked
+                    against the current path, not just "a conversion happened",
+                    so switching books cannot silently extract the previous one.
+                    """
+                    if source_type.value != "pdf":
+                        return True
+                    if pdf_state["folder"] and pdf_state["pdf"] == pdf_input.value:
+                        return True
+                    ui.notify("Convert the PDF to notes first — step 1 above",
+                              type="warning")
+                    return False
+
+                def on_pdf_picked() -> None:
+                    """Picking a different PDF invalidates the previous conversion,
+                    so the queue gate asks for it again rather than extracting the
+                    book that happens to still be on disk."""
+                    picked = _as_path(pdf_input.value)
+                    if picked and not pdf_title_input.value.strip():
+                        pdf_title_input.value = picked.stem
+                    if pdf_state["pdf"] != pdf_input.value:
+                        pdf_state.update(pdf=None, folder=None)
+                        pdf_status.set_text("")
+
+                async def do_pdf_convert() -> None:
+                    vault = _as_path(vault_input.value)
+                    if vault is None or not vault.is_dir():
+                        ui.notify("Set a vault folder first — the notes go inside it",
+                                  type="warning")
+                        return
+                    pdf = _as_path(pdf_input.value)
+                    if pdf is None or not pdf.is_file():
+                        ui.notify("Pick a PDF file", type="warning")
+                        return
+                    title = (pdf_title_input.value or pdf.stem).strip()
+                    out_dir = vault / title
+                    pdf_status.set_text(f"converting {pdf.name} — this takes a few seconds...")
+                    try:
+                        # Blocking and CPU-bound over a whole book; inline it and
+                        # the dashboard's websocket drops while it runs.
+                        chapters = await run.io_bound(
+                            pdf_convert.convert, pdf, out_dir, book_title=title,
+                            first_page=int(pdf_first.value or 1),
+                            last_page=int(pdf_last.value) if pdf_last.value else None,
+                            page_offset=int(pdf_offset.value or 0),
+                        )
+                    except Exception as e:  # a bad PDF should not take the page down
+                        pdf_status.set_text(f"conversion failed: {e}")
+                        ui.notify("conversion failed", type="negative")
+                        return
+                    characters = sum(len(c.markdown) for c in chapters)
+                    pdf_state.update(pdf=pdf_input.value, folder=str(out_dir))
+                    pdf_status.set_text(
+                        f"{len(chapters)} note(s), {characters:,} characters → {out_dir}")
+                    # The book is now an ordinary vault folder; select it so the
+                    # run is scoped to it rather than the whole vault.
+                    folder_select.set_options(_vault_folders(vault), value=[title])
+                    ui.notify(f"converted {len(chapters)} chapter(s)")
+
                 async def do_dry_run():
                     p = _extraction_paths()
                     if p is None:
+                        return
+                    if not _pdf_ready():
                         return
                     globs = [f"{f}/*" for f in folder_select.value] or None
                     schemas = schema_select.value or None
@@ -485,6 +602,8 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     p = _extraction_paths()
                     if p is None:
                         return
+                    if not _pdf_ready():
+                        return
                     globs = [f"{f}/*" for f in folder_select.value] or ["*"]
                     schemas = schema_select.value or None
                     qm.add_job(str(p.vault), str(p.root), globs, schemas,
@@ -498,6 +617,10 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                 with ui.row():
                     ui.button("Dry run", on_click=do_dry_run)
                     ui.button("Add to queue", on_click=add_to_queue)
+
+                # Notes are the default source, so the conversion step starts
+                # hidden rather than flashing on the first render.
+                refresh_source_type()
 
             with ui.card().classes("w-full"):
                 ui.label("Active run").classes("text-lg font-semibold")

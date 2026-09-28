@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .config import load_settings
+from .layers import EXTRACTABLE_LAYERS, describe
 from .providers import PROVIDERS, ProviderConfigError, make_client
 from .runner import dry_run, run
 from .schemas import ALL_SCHEMAS
@@ -24,8 +25,9 @@ def main() -> None:
     parser.add_argument("--only", action="append", help="repeatable; glob against vault-relative note path, OR'd together")
     parser.add_argument("--sample", type=int)
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--layer", choices=("canon", "account"),
-                        help="what these notes are: canon (what's true, default) or account (what someone recorded)")
+    parser.add_argument("--layer", choices=EXTRACTABLE_LAYERS,
+                        help="what these notes are — "
+                             + "; ".join(describe(name) for name in EXTRACTABLE_LAYERS))
     parser.add_argument("--provider", choices=sorted(PROVIDERS), help="where --model runs; default: config.yaml")
     parser.add_argument("--model")
     parser.add_argument("--concurrency", type=int)

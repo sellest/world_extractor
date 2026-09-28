@@ -101,6 +101,32 @@ def find_quote(quote: str | None, normalized_source_lower: str) -> int | None:
     return None if found == -1 else found
 
 
+# How much of a published sourcebook one fact may quote. Reference-layer
+# notes are a licensed book converted for private use, and a fact should be a
+# fact rather than a passage — without a cap, dense sourcebook prose comes
+# back as whole paragraphs and the database drifts towards being a copy of
+# the book rather than an index of it. The vault's own notes are uncapped.
+REFERENCE_MAX_QUOTE_CHARS = 300
+
+
+def _trim_quote(quote: str | None, limit: int | None) -> str | None:
+    """A long quote cut back to a sentence boundary inside `limit`.
+
+    Trimming rather than rejecting: the fact is usually true and worth having,
+    and a prefix of a verbatim span is still verbatim, so the shortened quote
+    still verifies against the source and a reader can still find it.
+    """
+    if quote is None or limit is None or len(quote) <= limit:
+        return quote
+    head = quote[:limit]
+    for boundary in (". ", "! ", "? ", "; "):
+        cut = head.rfind(boundary)
+        if cut > limit // 2:
+            return head[:cut + 1]
+    cut = head.rfind(" ")
+    return head[:cut] if cut > limit // 2 else head
+
+
 def _verified_record(quote: str, position: int | None) -> dict:
     """The stored shape of a quote-bearing fact. `position` is only
     meaningful for a quote that was actually found, so an unverified one
@@ -119,6 +145,7 @@ def _entity_name(entity: dict) -> str:
 
 def verify_quotes(
     entities: list[dict], source_text: str, keep_unverified: bool = False, preamble_chars: int = 0,
+    max_quote_chars: int | None = None,
 ) -> tuple[list[dict], list[dict], int, int]:
     """Returns (kept_entities, rejected_items, quote_checks, quote_matches).
 
@@ -212,6 +239,7 @@ def verify_quotes(
         entity = dict(entity)
 
         if "quote" in entity:
+            entity["quote"] = _trim_quote(entity["quote"], max_quote_chars)
             position = locate(entity["quote"])
             reason = metadata_reason(entity["quote"], position)
             if reason:
@@ -230,6 +258,7 @@ def verify_quotes(
         if isinstance(entity.get("facts"), list):
             keep_facts = []
             for i, quote in enumerate(entity["facts"]):
+                quote = _trim_quote(quote, max_quote_chars)
                 position = locate(quote)
                 reason = metadata_reason(quote, position)
                 if reason:

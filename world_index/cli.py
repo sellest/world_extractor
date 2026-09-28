@@ -16,6 +16,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from extraction_pipeline.layers import ALL_LAYERS
+
 from . import note_context as nc
 from . import worlds
 from . import query as q
@@ -216,7 +218,7 @@ def main() -> None:
 
     args = parser.parse_args()
     valid_kinds = {"character", "location", "item", "faction", "event", "thread"}
-    valid_layers = {"plan", "canon", "account", "reference"}
+    valid_layers = set(ALL_LAYERS)
     for attr, valid in (("kind", valid_kinds), ("layer", valid_layers)):
         val = getattr(args, attr, None)
         if val and val not in valid:

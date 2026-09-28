@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from extraction_pipeline.layers import EXTRACTABLE_LAYERS
+
 from .db import create_schema
 
 SCHEMAS = ["characters", "locations", "items", "factions", "events", "threads", "relationships"]
@@ -544,8 +546,9 @@ def main() -> None:
         path, _, layer = raw.rpartition("=")
         if not path:  # no "=" in the argument: the whole thing is a path
             path, layer = raw, "canon"
-        if layer not in ("canon", "account"):
-            parser.error(f"unknown layer {layer!r} in --result {raw!r}; use canon or account")
+        if layer not in EXTRACTABLE_LAYERS:
+            parser.error(f"unknown layer {layer!r} in --result {raw!r}; "
+                         f"use one of {', '.join(EXTRACTABLE_LAYERS)}")
         sources.append((Path(path), layer))
     if args.out.is_dir():
         parser.error(

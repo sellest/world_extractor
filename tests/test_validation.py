@@ -272,3 +272,47 @@ def test_an_entity_whose_only_evidence_is_a_heading_is_dropped():
                                            preamble_chars=len(CHUNK_PREAMBLE))
     assert [e["summary"] for e in kept] == ["Встреча у переправы"]
     assert rejected[0]["reason"] == "metadata_quote"
+
+
+# --- reference-layer quote cap --------------------------------------------
+
+def test_a_long_reference_quote_is_trimmed_to_a_sentence_boundary():
+    source = ("The city sits at the mouth of the river. Its docks are the busiest on the "
+              "coast. Trade flows north from here every season without fail.")
+    entities = [{"name": "The city", "facts": [source]}]
+    kept, rejected, _, _ = verify_quotes(entities, source, keep_unverified=True,
+                                         max_quote_chars=60)
+    quote = kept[0]["facts"][0]["quote"]
+    assert len(quote) <= 60
+    assert quote.endswith(".")          # cut on a sentence, not mid-word
+    assert source.startswith(quote)     # still verbatim, so still verifiable
+    assert kept[0]["facts"][0]["verified"] is True
+
+
+def test_a_trimmed_quote_still_verifies_against_the_source():
+    source = "x" * 40 + ". " + "y" * 200
+    entities = [{"name": "N", "facts": [source]}]
+    kept, _, checks, matches = verify_quotes(entities, source, keep_unverified=True,
+                                             max_quote_chars=100)
+    assert matches == checks  # the trimmed prefix is still found in the source
+
+
+def test_a_short_quote_is_untouched_by_the_cap():
+    source = "A short line about the city."
+    kept, _, _, _ = verify_quotes([{"name": "N", "facts": [source]}], source,
+                                  keep_unverified=True, max_quote_chars=300)
+    assert kept[0]["facts"][0]["quote"] == source
+
+
+def test_no_cap_means_no_trimming():
+    source = "z" * 900
+    kept, _, _, _ = verify_quotes([{"name": "N", "facts": [source]}], source,
+                                  keep_unverified=True)
+    assert kept[0]["facts"][0]["quote"] == source
+
+
+def test_a_top_level_quote_is_capped_too():
+    source = "The first sentence here. " + "w" * 400
+    entities = [{"summary": "E", "quote": source}]
+    kept, _, _, _ = verify_quotes(entities, source, keep_unverified=True, max_quote_chars=80)
+    assert len(kept[0]["quote"]["quote"]) <= 80

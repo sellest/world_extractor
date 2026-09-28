@@ -22,10 +22,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+# Re-exported so a caller holding a registry entry needn't know where layers
+# are defined; the definitions themselves live in one place.
+from extraction_pipeline.layers import ACCOUNT, ALL_LAYERS, CANON, REFERENCE  # noqa: F401
+
 DEFAULT_REGISTRY_PATH = Path.home() / ".world_index" / "worlds.json"
-
-
-CANON, ACCOUNT = "canon", "account"
 
 
 @dataclass(frozen=True)

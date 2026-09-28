@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ..layers import EXTRACTABLE_LAYERS
 
 
 class RejectedItem(BaseModel):
@@ -33,7 +35,10 @@ class ExtractionEnvelope(BaseModel):
 
     note_path: str
     note_sha256: str
-    layer: Literal["canon", "account"]
+    # Validated against the layer registry rather than a Literal repeated
+    # here: an envelope is produced BY a run, so the values it may carry are
+    # exactly the extractable ones, and that set is defined in one place.
+    layer: str
     frontmatter: dict[str, Any]
     schema_name: str = Field(alias="schema")  # "schema" shadows BaseModel internals
     prompt_version: str
@@ -50,3 +55,12 @@ class ExtractionEnvelope(BaseModel):
     rejected: list[RejectedItem]
     flags: list[str]
     stats: Stats
+
+    @field_validator("layer")
+    @classmethod
+    def _known_layer(cls, value: str) -> str:
+        if value not in EXTRACTABLE_LAYERS:
+            raise ValueError(
+                f"unknown layer {value!r}; extraction produces one of "
+                f"{', '.join(EXTRACTABLE_LAYERS)}")
+        return value

@@ -22,7 +22,7 @@ from .prompt_loader import load_prompt
 from .retry import call_with_retry
 from .schemas import SCHEMA_REGISTRY
 from .schemas.envelope import ExtractionEnvelope, RejectedItem, Stats
-from .validation import sanity_flags, verify_quotes
+from .validation import REFERENCE_MAX_QUOTE_CHARS, sanity_flags, verify_quotes
 
 logger = logging.getLogger("runner")
 
@@ -251,6 +251,9 @@ def _process_unit(
     raw_entities = call.result.model_dump(by_alias=True)["entities"]  # by_alias: relationships' "from" field
     kept, rejected, checks, matches = verify_quotes(
         raw_entities, chunk_text, keep_unverified=True, preamble_chars=preamble_chars,
+        # Only the reference layer is capped: it is a published book converted
+        # for private use, where a fact should be a fact and not a passage.
+        max_quote_chars=REFERENCE_MAX_QUOTE_CHARS if note.layer == "reference" else None,
     )
     flags = sanity_flags(kept, len(chunk_text))
 
