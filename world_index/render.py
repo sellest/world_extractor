@@ -3,7 +3,7 @@ D4 — output rendering. Pure ``query-result dict -> Markdown str`` functions,
 shared by the CLI (``world_index.cli``) and the MCP server
 (``world_index.mcp_server``) so both speak the exact same output contract:
 
-* every fact line carries a ``[[note]]`` link and a layer tag,
+* every fact has a ``[[note]]`` citation and a layer, shared in headings where possible,
 * nothing is paraphrased or merged across layers,
 * output is capped at ~1500 tokens with an explicit truncation line,
 * an empty result is the plain text ``no matches``.
@@ -28,8 +28,8 @@ def _note_link(note_path: str) -> str:
 def _position_key(row: dict) -> str:
     """Where in its own note a quote was written, as `chunk:offset`.
 
-    Sits against the [[note]] citation because that's the scope it's valid
-    in: two facts from the SAME note compare by this, facts from different
+    Belongs to the [[note]] citation or group heading: two facts from the
+    SAME note compare by this, facts from different
     notes compare by episode_order. Results already arrive in order, so
     this is for the caller who has to merge two separate answers into one
     chronology — the one case ordering alone can't serve.
@@ -40,11 +40,24 @@ def _position_key(row: dict) -> str:
     return f" · {row.get('chunk_index') or 0}:{position}"
 
 
-def _fact_line(fact: dict, quiet: bool) -> str:
-    link = f"{_note_link(fact['note_path'])} {_layer_tag(fact['layer'])}{_position_key(fact)}"
-    if quiet:
-        return f"- {link}"
-    return f"- \"{fact['quote']}\" — {link}"
+def _single_layer(rows: list[dict]) -> str | None:
+    layers = {row["layer"] for row in rows}
+    return next(iter(layers)) if len(layers) == 1 else None
+
+
+def _duplicate_sources(rows: list[dict], key_of) -> dict[tuple, list[str]]:
+    """Source links for exact content matches, independent of database ids."""
+    sources: dict[tuple, list[str]] = {}
+    for row in rows:
+        paths = sources.setdefault(key_of(row), [])
+        if row["note_path"] and row["note_path"] not in paths:
+            paths.append(row["note_path"])
+    return sources
+
+
+def _other_sources(paths: list[str], primary: str) -> str:
+    others = [path for path in paths if path != primary]
+    return " — also " + ", ".join(_note_link(path) for path in others) if others else ""
 
 
 def _fact_ref(fact: dict) -> str:
@@ -142,7 +155,7 @@ def _early(result: dict, name: str | None) -> str | None:
     return None
 
 
-def render_who(result: dict, name: str) -> str:
+def render_who(result: dict, name: str, *, json_hint: str = "use --json") -> str:
     early = _early(result, name)
     if early is not None:
         return early
@@ -157,6 +170,9 @@ def render_who(result: dict, name: str) -> str:
     lines = list(header)
     observations = result["observations"]
     if observations:
+        layer = _single_layer(observations)
+        if layer:
+            lines.append(f"Layer: {layer}")
         lines.append("**Observations:**")
         # A heavily-merged entity accumulates dozens of near-duplicate rows
         # for one field (Каладвен has 51 `role` strings — "персонаж",
@@ -164,14 +180,21 @@ def render_who(result: dict, name: str) -> str:
         # send the reader to the full dump; keep a token-budget backstop in
         # case an entity has many distinct fields.
         per_field: dict[str, list[dict]] = {}
+        unique: dict[tuple, dict] = {}
         for o in observations:
-            per_field.setdefault(o["field"], []).append(o)
-        spent = sum(len(x) // CHARS_PER_TOKEN + 1 for x in header + trailer)
+            key = (o["field"], o["value"], o["layer"])
+            if key not in unique:
+                unique[key] = {**o, "sources": []}
+                per_field.setdefault(o["field"], []).append(unique[key])
+            if o["note_path"] and o["note_path"] not in unique[key]["sources"]:
+                unique[key]["sources"].append(o["note_path"])
+        spent = sum(len(x) // CHARS_PER_TOKEN + 1 for x in lines + trailer)
         truncated = False
         for field, obs in per_field.items():
             for o in obs[:OBSERVATIONS_PER_FIELD]:
-                suffix = f" — {_note_link(o['note_path'])}" if o["note_path"] else ""
-                line = f"- {field}: {o['value']} {_layer_tag(o['layer'])}{suffix}"
+                suffix = " — " + ", ".join(_note_link(p) for p in o["sources"]) if o["sources"] else ""
+                tag = f" {_layer_tag(o['layer'])}" if layer is None else ""
+                line = f"- {field}: {o['value']}{tag}{suffix}"
                 cost = len(line) // CHARS_PER_TOKEN + 1
                 if spent + cost > TOKEN_BUDGET:
                     truncated = True
@@ -181,21 +204,73 @@ def render_who(result: dict, name: str) -> str:
             if truncated:
                 break
             if len(obs) > OBSERVATIONS_PER_FIELD:
-                lines.append(f"… {len(obs) - OBSERVATIONS_PER_FIELD} more {field}, use --json")
+                lines.append(f"… {len(obs) - OBSERVATIONS_PER_FIELD} more {field}, {json_hint}")
         if truncated:
-            lines.append("… more observations, use --json")
+            lines.append(f"… more observations, {json_hint}")
         lines.append("")
     lines += trailer
     return "\n".join(lines)
 
 
-def render_facts(result: dict, name: str, *, quiet: bool = False) -> str:
+def render_facts(result: dict, name: str, *, quiet: bool = False, positions: bool = False) -> str:
     early = _early(result, name)
     if early is not None:
         return early
-    items = _dedup_facts(result["facts"], lambda f: _fact_line(f, quiet))
-    lines = [f"# Facts: {result['entity']['canonical_name']}", "", *items]
-    return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
+    facts = result["facts"]
+    layer = _single_layer(facts)
+    lines = [f"# Facts: {result['entity']['canonical_name']}"]
+    if layer:
+        lines.append(f"Layer: {layer}")
+    lines.append("")
+    spent = sum(len(line) // CHARS_PER_TOKEN + 1 for line in lines)
+
+    def key_of(fact):
+        if quiet:
+            key = (fact["note_path"], fact["layer"])
+        else:
+            key = (fact["layer"], fact["quote"])
+        if positions:
+            key += (fact["note_path"], fact.get("chunk_index"), fact.get("position"))
+        return key
+
+    sources = _duplicate_sources(facts, key_of)
+    seen = set()
+    note = None
+    consumed = 0
+    hit_budget = False
+    for index, fact in enumerate(facts):
+        key = key_of(fact)
+        if key in seen:
+            consumed = index + 1
+            continue
+        body = f'- "{fact["quote"]}"' if not quiet else "-"
+        if layer is None:
+            body += f" {_layer_tag(fact['layer'])}"
+        body += (_position_key(fact) if positions else "") + _fact_ref(fact)
+        body += _other_sources(sources[key], fact["note_path"])
+        entry = [f"## {_note_link(fact['note_path'])}", body] if note != fact["note_path"] else [body]
+        cost = sum(len(line) // CHARS_PER_TOKEN + 1 for line in entry)
+        if spent + cost > TOKEN_BUDGET:
+            hit_budget = True
+            break
+        seen.add(key)
+        lines.extend(entry)
+        spent += cost
+        note = fact["note_path"]
+        consumed = index + 1
+    if hit_budget or result["truncated"]:
+        total = result.get("total")
+        offset = result.get("offset", 0)
+        end = offset + consumed
+        if total is not None:
+            where = f"{offset + 1}-{end} of {total}" if consumed else f"0 of {total}"
+            if consumed:
+                lines.append(f"… showing {where} — next page: offset {end}" if end < total else f"… showing {where}")
+            else:
+                lines.append(f"… showing {where} — next quote exceeds the output budget; use quiet=true (MCP) or --quiet / --json (CLI)")
+        else:
+            lines.append(f"… more results — next page: offset {end}" if consumed else "… next quote exceeds the output budget; use quiet=true (MCP) or --quiet / --json (CLI)")
+    return "\n".join(lines)
 
 
 def _entity_matches(result: dict) -> list[str]:
@@ -249,13 +324,61 @@ def render_related(result: dict, name: str) -> str:
         return early
     if not result["results"]:
         return NO_MATCHES
-    items = []
-    for r in result["results"]:
-        arrow = "->" if r["direction"] == "from" else "<-"
-        link = f"{_note_link(r['note_path'])} {_layer_tag(r['layer'])}"
-        items.append(f"- {r['nature']} {arrow} {r['other_name']} — {link}")
-    lines = [f"# Related to {result['entity']['canonical_name']}", "", *_dedup(items)]
-    return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
+    layer = _single_layer(result["results"])
+    lines = [f"# Related to {result['entity']['canonical_name']}"]
+    if layer:
+        lines.append(f"Layer: {layer}")
+    lines.append("")
+    spent = sum(len(line) // CHARS_PER_TOKEN + 1 for line in lines)
+    groups: dict[str, dict[str, list[str]]] = {}
+
+    def key_of(row):
+        return (row["layer"], row["nature"], row["direction"], row["other_name"], row.get("quote"))
+
+    sources = _duplicate_sources(result["results"], key_of)
+    seen = set()
+    consumed = 0
+    hit_budget = False
+    for index, row in enumerate(result["results"]):
+        note, source_layer = row["note_path"], row["layer"]
+        arrow = "->" if row["direction"] == "from" else "<-"
+        line = f"- {row['nature']} {arrow} {row['other_name']}"
+        key = key_of(row)
+        if key in seen:
+            consumed = index + 1
+            continue
+        line += _other_sources(sources[key], note)
+        entry = [line]
+        if note not in groups:
+            entry.append(f"## {_note_link(note)}")
+        if layer is None and source_layer not in groups.get(note, {}):
+            entry.append(f"### Layer: {source_layer}")
+        cost = sum(len(item) // CHARS_PER_TOKEN + 1 for item in entry)
+        if spent + cost > TOKEN_BUDGET:
+            hit_budget = True
+            break
+        groups.setdefault(note, {}).setdefault(source_layer, []).append(line)
+        seen.add(key)
+        spent += cost
+        consumed = index + 1
+    for note, layers in groups.items():
+        lines.append(f"## {_note_link(note)}")
+        for source_layer, items in layers.items():
+            if layer is None:
+                lines.append(f"### Layer: {source_layer}")
+            lines.extend(items)
+    if hit_budget or result["truncated"]:
+        offset = result.get("offset", 0)
+        end = offset + consumed
+        total = result.get("total")
+        if not consumed:
+            lines.append("… next relationship exceeds the output budget")
+        elif total is not None:
+            where = f"{offset + 1}-{end} of {total}"
+            lines.append(f"… showing {where} — next page: offset {end}" if end < total else f"… showing {where}")
+        else:
+            lines.append(f"… more results — next page: offset {end}")
+    return "\n".join(lines)
 
 
 def render_threads(result: dict) -> str:
@@ -272,7 +395,7 @@ def render_threads(result: dict) -> str:
     return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
 
 
-def render_timeline(result: dict, name: str | None = None) -> str:
+def render_timeline(result: dict, name: str | None = None, *, positions: bool = False) -> str:
     early = _early(result, name)
     if early is not None:
         return early
@@ -285,7 +408,7 @@ def render_timeline(result: dict, name: str | None = None) -> str:
         # its order within its own document is known, its place in the
         # story isn't, and the marker says so rather than printing "None".
         marker = r["episode_order"] if r.get("placed", True) else "unplaced"
-        items.append(f"- [{marker}] {r['canonical_name']} — {link}{_position_key(r)}")
+        items.append(f"- [{marker}] {r['canonical_name']} — {link}{_position_key(r) if positions else ''}")
     lines = ["# Timeline", "", *_dedup(items)]
     return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
 
@@ -397,27 +520,48 @@ def render_read_note(result: dict) -> str:
     return "\n".join(lines)
 
 
-def render_neighbors(result: dict) -> str:
+def render_neighbors(result: dict, *, positions: bool = False) -> str:
     if not result.get("found"):
         return f"no fact with id {result['fact_id']}"
     target = result["fact"]
+    rows = [*result["before"], target, *result["after"]]
+    layer = _single_layer(rows)
     header = (
-        f"{_note_link(result['note_path'])} {_layer_tag(target['layer'])}"
-        f" — {result['total_in_note']} fact(s) extracted from this note"
+        f"{_note_link(result['note_path'])}" + (f" {_layer_tag(layer)}" if layer else " (mixed layers)")
+        + f" — {result['total_in_note']} fact(s) extracted from this note"
     )
     lines = [f"# Around fact {target['id']}", "", header, ""]
+
+    def key_of(row):
+        key = (row["canonical_name"], row["kind"], row["quote"], row["layer"])
+        if positions:
+            key += (row.get("chunk_index"), row.get("position"))
+        return key
+
+    # Prefer the requested fact's id, even if its duplicate precedes it.
+    seen = {key_of(target)}
 
     def line(row: dict, is_target: bool) -> str:
         # The target is marked rather than merely positioned in the middle:
         # at the start or end of a note there is nothing on one side, and an
         # unmarked list would leave the caller counting to find its own fact.
         marker = "**>**" if is_target else "-"
+        tag = f" {_layer_tag(row['layer'])}" if layer is None else ""
         return (f"{marker} {row['canonical_name']} ({row['kind']}): \"{row['quote']}\""
-                f"{_position_key(row)}{_fact_ref(row)}")
+                f"{tag}{_position_key(row) if positions else ''}{_fact_ref(row)}")
 
-    lines += [line(r, False) for r in result["before"]]
+    def unique_lines(rows):
+        items = []
+        for row in rows:
+            key = key_of(row)
+            if key not in seen:
+                seen.add(key)
+                items.append(line(row, False))
+        return items
+
+    lines += unique_lines(result["before"])
     lines.append(line(target, True))
-    lines += [line(r, False) for r in result["after"]]
+    lines += unique_lines(result["after"])
     return "\n".join(_budget_lines(lines, False))
 
 
@@ -430,3 +574,51 @@ def render_unexecuted(result: dict, name: str | None = None) -> str:
     items = [f"- {r['canonical_name']}: \"{r['quote']}\" — {_note_link(r['note_path'])}" for r in result["results"]]
     lines = ["# Unexecuted plans", "", *_dedup(items)]
     return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
+
+
+# --- published lore (world_index.lore_wiki) --------------------------------
+# These render wiki lookups, not the index. They carry no [[note]] links and
+# no layer tag on purpose: nothing here came from a vault, and formatting it
+# like an indexed fact would invite citing the wiki as if it were the notes.
+
+def render_lore_search(result: dict) -> str:
+    if not result["hits"]:
+        return NO_MATCHES
+    lines = [f"# Wiki search: {result['query']}", ""]
+    for hit in result["hits"]:
+        lines.append(f"- **{hit['title']}** ({hit['wordcount']} words)")
+        if hit["summary"]:
+            lines.append(f"  {hit['summary']}")
+    if result.get("more"):
+        nxt = result.get("offset", 0) + len(result["hits"])
+        lines += ["", f"More hits exist — next page: offset {nxt}. "
+                      "This wiki reports no result total, so how many is unknown."]
+    return "\n".join(lines)
+
+
+def render_lore_page(result: dict) -> str:
+    """Like render_read_note, this skips `_budget_lines`: the cap is applied
+    upstream in characters of article text, and a second cap here would
+    silently re-cut what the first one already sized."""
+    if result.get("missing"):
+        return f"no wiki page titled {result['title']!r}"
+    lines = [f"# {result['title']}"]
+    if result.get("redirected_from"):
+        lines.append(f"(redirected from {result['redirected_from']})")
+    lines.append(result["url"])
+
+    if result["infobox"]:
+        lines += ["", "## Infobox"]
+        for key, value in result["infobox"].items():
+            # Multi-valued fields arrive newline-separated — the wiki's way of
+            # writing "current, then former". Keep them on one line as a list
+            # so the reader sees they are alternatives, not a sentence.
+            lines.append(f"- {key}: {value.replace(chr(10), ' / ')}")
+
+    end = result["offset"] + result["returned_chars"]
+    lines += ["", f"Characters {result['offset']}–{end} of {result['total_chars']}",
+              "", result["text"]]
+    if end < result["total_chars"]:
+        lines += ["", f"… {result['total_chars'] - end} character(s) left"
+                      f" — next page: offset {end}"]
+    return "\n".join(lines)

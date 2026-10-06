@@ -78,7 +78,7 @@ def test_who_outputs_markdown_with_layer_tag(monkeypatch, capsys, db_path):
     code, out = _run(monkeypatch, capsys, ["--db", str(db_path), "who", "Каладвен"])
     assert code == 0
     assert "Каладвен" in out
-    assert "(canon)" in out
+    assert "Layer: canon" in out
     assert "капитан" in out
 
 
@@ -86,7 +86,21 @@ def test_facts_output_has_note_link_and_layer(monkeypatch, capsys, db_path):
     code, out = _run(monkeypatch, capsys, ["--db", str(db_path), "facts", "Каладвен"])
     assert code == 0
     assert "[[chapters/01. Совет/01. Собрание.md]]" in out
-    assert "(canon)" in out
+    assert "Layer: canon" in out
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_position_flag_works_before_and_after_subcommand(monkeypatch, capsys, db_path, before):
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE facts SET position = 1278")
+    _, plain = _run(monkeypatch, capsys, ["--db", str(db_path), "facts", "Каладвен"])
+    assert "0:1278" not in plain
+    args = ["--db", str(db_path)] + (["--positions"] if before else []) + ["facts", "Каладвен"]
+    if not before:
+        args.append("--positions")
+    code, out = _run(monkeypatch, capsys, args)
+    assert code == 0
+    assert "0:1278" in out
 
 
 def test_flags_work_after_the_subcommand_too(monkeypatch, capsys, db_path):

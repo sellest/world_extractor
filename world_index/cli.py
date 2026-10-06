@@ -1,6 +1,6 @@
 """
-D3/D4 — the `world` CLI. All output is Markdown; every fact line
-carries a [[note]] link and a layer tag; nothing is ever paraphrased or
+D3/D4 — the `world` CLI. All output is Markdown; every fact
+has a [[note]] citation and a layer, sometimes shared in headings; nothing is ever paraphrased or
 merged across layers — two disagreeing facts print as two lines.
 
 Formatting lives in world_index.render, shared with the MCP server.
@@ -60,7 +60,7 @@ def cmd_who(conn: sqlite3.Connection, args) -> int:
 
 def cmd_facts(conn: sqlite3.Connection, args) -> int:
     result = q.facts_for(conn, args.name, id=args.id, layer=args.layer, limit=args.limit, since=args.since, kind=args.kind, offset=args.offset)
-    print(render.render_facts(result, args.name, quiet=args.quiet))
+    print(render.render_facts(result, args.name, quiet=args.quiet, positions=args.positions))
     return 0
 
 
@@ -86,7 +86,7 @@ def cmd_threads(conn: sqlite3.Connection, args) -> int:
 
 def cmd_timeline(conn: sqlite3.Connection, args) -> int:
     result = q.timeline(conn, from_=args.from_, to=args.to, entity=args.entity, entity_id=args.entity_id, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset)
-    print(render.render_timeline(result, args.entity))
+    print(render.render_timeline(result, args.entity, positions=args.positions))
     return 0
 
 
@@ -143,7 +143,7 @@ def cmd_read_note(conn: sqlite3.Connection, args) -> int:
 
 def cmd_neighbors(conn: sqlite3.Connection, args) -> int:
     result = q.neighbors(conn, args.fact_id, n=args.n)
-    print(render.render_neighbors(result))
+    print(render.render_neighbors(result, positions=args.positions))
     return 0 if result.get("found") else 1
 
 
@@ -181,6 +181,8 @@ def main() -> None:
     common_top.add_argument("--limit", type=int, default=20)
     common_top.add_argument("--offset", type=int, default=0, help="skip this many results — the next page after a truncated one")
     common_top.add_argument("--quiet", action="store_true", default=False)
+    common_top.add_argument("--positions", action="store_true", default=False,
+                            help="show chunk:offset keys for merging facts/timeline/neighbors answers")
 
     common_sub = argparse.ArgumentParser(add_help=False)
     common_sub.add_argument("--db", type=Path, default=argparse.SUPPRESS)
@@ -190,6 +192,7 @@ def main() -> None:
     common_sub.add_argument("--limit", type=int, default=argparse.SUPPRESS)
     common_sub.add_argument("--offset", type=int, default=argparse.SUPPRESS)
     common_sub.add_argument("--quiet", action="store_true", default=argparse.SUPPRESS)
+    common_sub.add_argument("--positions", action="store_true", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(prog="world", description="Query the world index (see CAMPAIGN_INDEX_SPEC.md).", parents=[common_top])
     sub = parser.add_subparsers(dest="command", required=True)

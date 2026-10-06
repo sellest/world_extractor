@@ -139,12 +139,14 @@ def test_merge_all_writes_one_file_per_note_and_schema(tmp_path: Path):
     (tmp_path / "characters" / "journal.chunk-0.json").write_text(json.dumps(chunk0), encoding="utf-8")
     (tmp_path / "characters" / "journal.chunk-1.json").write_text(json.dumps(chunk1), encoding="utf-8")
 
-    written = merge_all(tmp_path, schemas=["characters"])
+    progress = []
+    written = merge_all(tmp_path, schemas=["characters"], on_progress=lambda *tick: progress.append(tick))
 
     assert written == [tmp_path / "merged" / "characters" / "journal.json"]
     data = json.loads(written[0].read_text(encoding="utf-8"))
     assert data["entities"][0]["name"] == "Baron Vex"
     assert data["source_chunks"] == [0, 1]
+    assert progress == [(0, 1, "characters/journal"), (1, 1, "complete")]
 
 
 def test_merge_all_keeps_account_layer_subdirectory_in_output_path(tmp_path: Path):

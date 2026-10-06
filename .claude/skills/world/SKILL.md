@@ -11,7 +11,9 @@ description: >-
 
 A SQLite index built from the world's Obsidian vault (both its canon notes
 and its account notes), queried through a small CLI. Every answer it gives is a
-verbatim quote from a note plus a `[[note path]]` citation and a layer tag.
+verbatim quote from a note plus a `[[note path]]` citation and a layer.
+Facts share the note citation in a group heading; a uniform layer is stated
+once in the response header, while mixed layers remain tagged per quote.
 
 (For the Claude **desktop app** — no terminal — the same queries are
 available as MCP tools; see `world_index/MCP_README.md`. This skill is the
@@ -123,16 +125,19 @@ Flags: `--kind`, `--layer`, `--limit`, `--offset`.
 $ python -m world_index.cli who "Юкка Сарасти" --layer canon
 # Юкка Сарасти (character)
 
+Layer: canon
 **Observations:**
-- role: древний протовампир (canon)
-- role: ancient vampire ally (canon)
+- role: древний протовампир
+- role: ancient vampire ally
 … 46 more role, use --json
 
 Facts: 43
 Last appearance: [[chapters/09. Пробуждение/Статус ключевых персонажей.md]] (episode 09)
 ```
 
-Observations are capped per field — `--json` for the full list. `who "NAME"`
+Identical field/value observations within one layer collapse, retaining their
+source links. The cap counts distinct values, not duplicate rows. Observations
+are capped per field — `--json` for the full list (MCP: `who(..., as_json=true)`). `who "NAME"`
 can be replaced with `who --id N` to resolve an entity directly (e.g. one
 picked from `list` or an earlier ambiguous result) instead of by name.
 
@@ -141,19 +146,22 @@ picked from `list` or an earlier ambiguous result) instead of by name.
 ```
 $ python -m world_index.cli facts "Элдрион Касра" --layer canon --limit 3
 # Facts: Элдрион Касра
+Layer: canon
 
-- "Магические чувства Элдриона обнаруживают следы разложения Элланиата на Каладвене" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:1204 #f4471
-- "Элдрион закрывает разлом" — [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]] (canon) · 0:3870 #f4472
+## [[chapters/03. Элланиатский Разлом/01. Последствия/Состояние Каладвен.md]]
+- "Магические чувства Элдриона обнаруживают следы разложения Элланиата на Каладвене" #f4471
+- "Элдрион закрывает разлом" #f4472
 … showing 1-3 of 61 — next page: offset 3
 ```
 
 Flags: `--id N` (instead of the name argument), `--layer`, `--kind`,
-`--since EPISODE` (e.g. `--since 05.00`), `--limit`, `--offset`.
+`--since EPISODE` (e.g. `--since 05.00`), `--limit`, `--offset`, `--positions`.
 Facts come back in the order they were written: chapter order across notes (the
 chapter number is in the note path, `chapters/03. …`), and within a single note
 the order the quotes appear in the document. `--since` filters on chapter order.
 
-The `· 3:1511` after a citation is a `chunk:offset` sort key. **It is only
+`--positions` (MCP: `positions=true`) adds `· 3:1511`, a `chunk:offset`
+sort key, to each quote. It is hidden by default. **It is only
 comparable within the same note** — a larger key means later in *that* document;
 two different notes are compared by chapter instead. You do not need it to read
 one answer, which is already ordered; it's there to merge several answers into
@@ -203,15 +211,24 @@ through untouched (and skip the re-ranking). Flags: `--kind`, `--layer`,
 ```
 $ python -m world_index.cli related "Юкка Сарасти" --layer canon --limit 4
 # Related to Юкка Сарасти
+Layer: canon
 
-- союзник с личными мотивами -> Каладвен из Талас'Энары — [[chapters/07. Трон из Пепла и Костей/05. Возвращение из комплекса/Юкка Сарасти.md]] (canon)
-- стремится сохранить баланс -> Королева драконов — [[…]] (canon)
+## [[chapters/07. Трон из Пепла и Костей/05. Возвращение из комплекса/Юкка Сарасти.md]]
+- союзник с личными мотивами -> Каладвен из Талас'Энары
+- стремится сохранить баланс -> Королева драконов
 … showing 1-N of M — next page: offset N
 ```
 
 Flags: `--id N` (instead of the name argument), `--depth 1|2` (default 1),
 `--layer`, `--kind`, `--limit`, `--offset`. Locations carry no relation edges —
 `related` on a place returns nothing.
+
+Relationships are grouped by note and layer, preserving arrow direction.
+One shared layer is stated in the response header. With mixed layers, each
+note has separate `### Layer: canon` / `### Layer: account` groups. Exact
+duplicates within one layer collapse across notes, with additional sources
+shown as `also [[note]]`; different quotes or directions remain separate. Paging offsets
+count source rows, including collapsed duplicates, not headings.
 
 ### threads — open questions / mysteries / plot threads
 
@@ -240,8 +257,8 @@ something was recorded at all.
 $ python -m world_index.cli timeline --from 03.00 --to 03.99 --limit 4
 # Timeline
 
-- [03.01] Прорыв в Элланиат и участие Каладвена — [[chapters/03. Элланиатский Разлом/01. Последствия/Вопросы для свидетеля в суде.md]] (canon) · 0:412
-- [03.01] Битва с аватаром Вхаэрауна — [[…]] (canon) · 0:1980
+- [03.01] Прорыв в Элланиат и участие Каладвена — [[chapters/03. Элланиатский Разлом/01. Последствия/Вопросы для свидетеля в суде.md]] (canon)
+- [03.01] Битва с аватаром Вхаэрауна — [[…]] (canon)
 … showing 1-N of M — next page: offset N
 ```
 
@@ -260,7 +277,7 @@ unfiltered call is the only useful one: a `--from`/`--to` range asks about
 chapter-placed events only and so excludes every `[unplaced]` event.
 
 Flags: `--from`, `--to`, `--entity NAME` (or `--entity-id N` instead), `--layer`,
-`--kind`, `--limit`, `--offset`.
+`--kind`, `--limit`, `--offset`, `--positions`.
 
 ### where — which notes mention an entity most
 
@@ -278,7 +295,7 @@ Flags: `--id N` (instead of the name argument), `--layer`, `--kind`, `--limit`, 
 ### neighbors — what was recorded either side of one fact
 
 ```
-$ python -m world_index.cli neighbors 25728 -n 1
+$ python -m world_index.cli neighbors 25728 -n 1 --positions
 # Around fact 25728
 
 [[chapters/2. Возвращение Тиамат/08. Освобождая Штормрек/Зулькират.md]] (canon) — 103 fact(s) extracted from this note
@@ -290,7 +307,7 @@ $ python -m world_index.cli neighbors 25728 -n 1
 
 The facts extracted just before and after this one **from the same note**, in
 document order, with the target marked `**>**`. Flags: `-n N` (how many each
-side, default 3).
+side, default 3), `--positions` (optional sort keys; MCP: `positions=true`).
 
 Reach for this first when a quote reads oddly: it touches no files and the
 neighbouring facts usually settle what kind of text the quote is. Only when they
@@ -373,6 +390,17 @@ Always empty in this corpus (no `plan`-layer data). Flags: `--entity NAME`
 
 ## Global flags
 
+**Exact duplicates in Markdown:** `who` collapses equal field/value/layer
+observations; `facts` collapses equal quote/layer rows even across notes;
+`neighbors` also compares the entity name and kind and always retains the
+requested target id; `related` compares the nature, direction, other entity,
+quote and layer. Different layers are never collapsed together. All source
+links are retained. Deduplication is scoped to the current returned page;
+stored rows, raw JSON, counts, and paging offsets stay unchanged.
+For `facts` and `neighbors`, `--positions` preserves distinct document
+positions, so repeated text at different positions remains separate when
+merging answers into a chronology.
+
 - `--json` — raw dict instead of Markdown; use to get an entity's full
   observation list, or to script.
 - `--limit N` — default 20. Output is also capped at ~1500 tokens, and that cap
@@ -383,7 +411,9 @@ Always empty in this corpus (no `plan`-layer data). Flags: `--entity NAME`
   next page: offset 44` — so repeat the call with `--offset 44` (desktop app:
   `offset=44`) to walk a long list. `Y` is the true match count, so you can
   tell "3 more" from "300 more".
-- `--quiet` — drop quote text, keep the `[[link]]` and layer tag. (With quotes
+- `--positions` — include chunk:offset keys in `facts`, `timeline`, and
+  `neighbors` only when merging separate answers into one chronology.
+- `--quiet` — drop quote text, keep the `[[link]]` and layer. (With quotes
   gone, several facts from the same note collapse to one line.)
 - `--world NAME` — which registered world to query.
 - `--db PATH` — a database file directly, registered or not.

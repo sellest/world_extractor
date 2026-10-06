@@ -19,11 +19,11 @@ from . import render
 # module's own argument extraction below.
 COMMAND_FIELDS: dict[str, dict[str, list[str]]] = {
     "who": {"fields": ["name", "id", "layer", "kind"], "required": []},
-    "facts": {"fields": ["name", "id", "layer", "since", "kind", "limit", "offset", "quiet"], "required": []},
+    "facts": {"fields": ["name", "id", "layer", "since", "kind", "limit", "offset", "quiet", "positions"], "required": []},
     "search": {"fields": ["text", "kind", "layer", "limit", "offset", "quiet"], "required": ["text"]},
     "related": {"fields": ["name", "id", "depth", "layer", "kind", "limit", "offset"], "required": []},
     "threads": {"fields": ["status", "stale_since", "limit", "offset", "unverified"], "required": []},
-    "timeline": {"fields": ["from_", "to", "entity", "entity_id", "layer", "kind", "limit", "offset"], "required": []},
+    "timeline": {"fields": ["from_", "to", "entity", "entity_id", "layer", "kind", "limit", "offset", "positions"], "required": []},
     "where": {"fields": ["name", "id", "layer", "kind", "limit", "offset"], "required": []},
     "unexecuted": {"fields": ["entity", "entity_id", "limit", "offset"], "required": []},
     "list": {"fields": ["kind", "layer", "limit", "offset"], "required": []},
@@ -104,7 +104,7 @@ def _dispatch(command: str, conn: sqlite3.Connection, values: dict) -> tuple[obj
         return result, render.render_who(result, name)
     if command == "facts":
         result = q.facts_for(conn, name, id=entity_id, layer=layer, limit=limit, since=values.get("since") or None, kind=kind, offset=offset)
-        return result, render.render_facts(result, name, quiet=bool(values.get("quiet")))
+        return result, render.render_facts(result, name, quiet=bool(values.get("quiet")), positions=bool(values.get("positions")))
     if command == "search":
         result = q.search(conn, values["text"], kind=kind, layer=layer, limit=limit, offset=offset)
         return result, render.render_search(result, values["text"], quiet=bool(values.get("quiet")))
@@ -119,7 +119,7 @@ def _dispatch(command: str, conn: sqlite3.Connection, values: dict) -> tuple[obj
         entity = values.get("entity") or None
         result = q.timeline(conn, from_=values.get("from_") or None, to=values.get("to") or None, entity=entity,
                              entity_id=values.get("entity_id"), limit=limit, layer=layer, kind=kind, offset=offset)
-        return result, render.render_timeline(result, entity)
+        return result, render.render_timeline(result, entity, positions=bool(values.get("positions")))
     if command == "where":
         result = q.where(conn, name, id=entity_id, limit=limit, layer=layer, kind=kind, offset=offset)
         return result, render.render_where(result, name)

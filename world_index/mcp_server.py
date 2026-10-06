@@ -5,6 +5,11 @@ Each tool is a thin wrapper: resolve the query through world_index.query,
 format it through world_index.render — the same rendering the CLI uses, so
 a tool result reads exactly like `python -m world_index.cli <cmd>` would.
 
+The two exceptions are lore_search / lore_page, which read the published
+Forgotten Realms wiki rather than any world (world_index.lore_wiki). They
+take no world= argument, need no database, and their results are not this
+campaign's canon — see their docstrings.
+
 Multiple worlds: names and db paths come from the registry
 (world_index.worlds — see MCP_README.md for how the dashboard manages
 it). Call select_world(name) once at the start of a conversation; every
@@ -22,6 +27,7 @@ Setup: see world_index/MCP_README.md
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -31,6 +37,7 @@ from mcp.server.fastmcp import FastMCP
 
 from extraction_pipeline.layers import ALL_LAYERS
 
+from . import lore_wiki as lw
 from . import note_context as nc
 from . import worlds as registry
 from . import query as q
@@ -157,31 +164,42 @@ def list_entities(world: str | None = None, kind: str | None = None, layer: str 
 
 @mcp.tool()
 def who(name: str | None = None, id: int | None = None, world: str | None = None,
-        layer: str | None = None, kind: str | None = None) -> str:
+        layer: str | None = None, kind: str | None = None, as_json: bool = False) -> str:
     """Identity card for a character/location/event/thread: observations, fact
     count, last appearance. If the name is ambiguous the candidate list comes
     back instead — re-call with id (from that list) to pick one directly, or
     with layer ('canon' = what's true in the world, 'account' = what someone recorded or believes, e.g. player journals)
-    and/or kind ('character'/'location'/'event'/'thread') to narrow it."""
-    return _bad_enum(layer, kind) or render.render_who(
-        q.who(_connect(world), name, id=id, layer=layer, kind=kind), name
+    and/or kind ('character'/'location'/'event'/'thread') to narrow it.
+    Identical observations in one layer are collapsed in Markdown. Pass
+    as_json=true for the complete original observation list."""
+    error = _bad_enum(layer, kind)
+    if error:
+        return error
+    result = q.who(_connect(world), name, id=id, layer=layer, kind=kind)
+    return json.dumps(result, ensure_ascii=False, indent=2) if as_json else render.render_who(
+        result, name, json_hint="call who with as_json=true"
     )
 
 
 @mcp.tool()
 def facts(name: str | None = None, id: int | None = None, world: str | None = None,
-          layer: str | None = None, kind: str | None = None, since: str | None = None, limit: int = 20, offset: int = 0) -> str:
+          layer: str | None = None, kind: str | None = None, since: str | None = None, limit: int = 20, offset: int = 0,
+          positions: bool = False, quiet: bool = False) -> str:
     """Every verified quote about an entity, in the order it was written —
     chapter order across notes, and within one note the order the quotes
-    appear in the document. Each carries a [[note]] citation, a layer tag,
-    and where available a `chunk:offset` key: within the SAME note a larger
+    appear in the document. Quotes are grouped beneath their [[note]] citation;
+    a shared layer is in the header, mixed layers are tagged on each quote.
+    Pass positions=true for a `chunk:offset` key: within the SAME note a larger
     key means later; across notes compare by chapter instead. You only need
     the key to merge two separate answers into one chronology — a single
     answer is already in order. 'since' is an episode_order string like
     '05.00'. Nothing is paraphrased — report what the quotes say. id works
-    instead of name, same as who."""
+    instead of name, same as who. Equal quote/layer rows collapse across
+    notes with all source links retained; positions=true preserves distinct
+    occurrences. quiet=true omits quote text."""
     return _bad_enum(layer, kind) or render.render_facts(
-        q.facts_for(_connect(world), name, id=id, layer=layer, kind=kind, since=since, limit=limit, offset=offset), name
+        q.facts_for(_connect(world), name, id=id, layer=layer, kind=kind, since=since, limit=limit, offset=offset), name,
+        positions=positions, quiet=quiet,
     )
 
 
@@ -211,6 +229,9 @@ def search(text: str, world: str | None = None, kind: str | None = None, layer: 
 def related(name: str | None = None, id: int | None = None, world: str | None = None, depth: int = 1,
             layer: str | None = None, kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
     """Relationship edges touching an entity (depth 1, or 2 for one extra hop).
+    Grouped by note and layer; a uniform layer is stated once in the header.
+    Exact duplicates including evidence quote and direction collapse within
+    a layer, retaining source links from other notes.
     Locations carry no edges. id works instead of name, same as who."""
     return _bad_enum(layer, kind) or render.render_related(
         q.related(_connect(world), name, id=id, depth=depth, layer=layer, kind=kind, limit=limit, offset=offset), name
@@ -240,12 +261,12 @@ def threads(world: str | None = None, status: str | None = None, stale_since: st
 @mcp.tool()
 def timeline(world: str | None = None, from_episode: str | None = None, to_episode: str | None = None,
              entity: str | None = None, entity_id: int | None = None, layer: str | None = None,
-             kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
+             kind: str | None = None, limit: int = 20, offset: int = 0, positions: bool = False) -> str:
     """Events in reading order (NOT a calendar — the notes track no dates).
     Events from numbered chapters come first, tagged with their chapter
     position; events from a note with no chapter numbering are tagged
     [unplaced] and ordered by where in their document they were written.
-    Citations carry a `chunk:offset` key, comparable within one note only.
+    Pass positions=true for `chunk:offset` keys, comparable within one note only.
     Scope with from_episode/to_episode (e.g. '03.00'..'03.99' for chapter 3)
     — a range asks about chapter-placed events only — or entity/entity_id
     for events a given character was involved in (entity_id works instead
@@ -253,7 +274,7 @@ def timeline(world: str | None = None, from_episode: str | None = None, to_episo
     return _bad_enum(layer, kind) or render.render_timeline(
         q.timeline(_connect(world), from_=from_episode, to=to_episode, entity=entity, entity_id=entity_id,
                    layer=layer, kind=kind, limit=limit, offset=offset),
-        entity,
+        entity, positions=positions,
     )
 
 
@@ -325,7 +346,7 @@ def read_note(path: str, offset: int = 0, limit: int = 8000, world: str | None =
 
 
 @mcp.tool()
-def neighbors(fact_id: int, n: int = 3, world: str | None = None) -> str:
+def neighbors(fact_id: int, n: int = 3, world: str | None = None, positions: bool = False) -> str:
     """The facts extracted just before and just after one fact, from the same
     note, in the order they were written. `fact_id` is the `#fN` printed after
     a quote by facts/search.
@@ -334,8 +355,53 @@ def neighbors(fact_id: int, n: int = 3, world: str | None = None) -> str:
     text it is — whether an event was played or merely planned, whether it
     happened or was an illusion someone saw. The neighbouring facts usually
     settle it, and this costs a fraction of reading the note. When they don't,
-    note_context returns the actual paragraph."""
-    return render.render_neighbors(q.neighbors(_connect(world), fact_id, n=n))
+    note_context returns the actual paragraph. Exact entity/kind/quote/layer
+    duplicates collapse, always retaining the requested fact's id. Pass
+    positions=true to preserve distinct occurrences with chunk:offset keys
+    for merging separate answers."""
+    return render.render_neighbors(q.neighbors(_connect(world), fact_id, n=n), positions=positions)
+
+
+@mcp.tool()
+def lore_search(query: str, limit: int = 8, offset: int = 0) -> str:
+    """Searches the Forgotten Realms wiki — the PUBLISHED setting, not this
+    campaign. Returns matching article titles, each with its opening sentence
+    so you can tell which one you want before opening it.
+
+    This is the wrong tool for anything about the campaign: what the party did,
+    what a GM note says, what a player wrote down. Use search/who/facts for
+    that. Reach for this one when the question is about canon Faerûn — who the
+    Zhentarim are, where Darkhold is, what a beholder can do — or when a name
+    in the notes is clearly lifted from published lore and you want the
+    background the notes assume the reader already has.
+
+    Published lore is NOT this world's canon. A campaign freely contradicts
+    the books, and where the two disagree the notes win. Say which source an
+    answer came from, and never merge a wiki claim into a list of extracted
+    facts as though it were one."""
+    try:
+        return render.render_lore_search(lw.search(query, limit=limit, offset=offset))
+    except (lw.WikiError, ValueError) as e:
+        return str(e)
+
+
+@mcp.tool()
+def lore_page(title: str, offset: int = 0, limit: int = lw.MAX_PAGE_CHARS) -> str:
+    """One Forgotten Realms wiki article: its infobox as fields, then the prose,
+    paged. `title` is a title or the pageid printed by lore_search.
+
+    Citations, navigation and image markup are stripped, so what comes back is
+    the article's own text — roughly 40% shorter than the source. Long articles
+    are paged: the footer gives the offset for the next call. Redirects are
+    followed and reported. The url is included because the wiki is CC BY-SA and
+    an answer drawing on it should say where it came from.
+
+    Same caution as lore_search: this is the published setting, and the
+    campaign's notes override it wherever they disagree."""
+    try:
+        return render.render_lore_page(lw.page(title, offset=offset, limit=limit))
+    except (lw.WikiError, ValueError) as e:
+        return str(e)
 
 
 @mcp.tool()

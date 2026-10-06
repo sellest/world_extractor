@@ -16,7 +16,9 @@ from world_index.build import build  # noqa: E402
 TOOLS = [
     "list_worlds", "select_world", "list_entities",
     "who", "facts", "search", "related", "threads", "timeline", "where",
-    "note_context", "read_note", "neighbors", "unexecuted",
+    "note_context", "read_note", "neighbors",
+    "lore_search", "lore_page",   # published lore, not this world — no world= arg
+    "unexecuted",
 ]
 
 
@@ -70,6 +72,29 @@ def test_tool_output_matches_the_renderer(db):
     expected = render.render_who(q.who(conn, "Каладвен"), "Каладвен")
     assert s.who("Каладвен") == expected
     assert "[[chapters/01. Совет/01. Собрание.md]]" in s.facts("Каладвен")
+
+
+def test_who_truncation_has_an_executable_mcp_hint_and_raw_json(db):
+    with sqlite3.connect(db) as conn:
+        entity_id = conn.execute("SELECT id FROM entities LIMIT 1").fetchone()[0]
+        conn.executemany("INSERT INTO observations (entity_id, field, value, layer) VALUES (?, 'role', ?, 'canon')",
+                         [(entity_id, f"role {i}") for i in range(8)])
+    out = s.who("Каладвен")
+    assert "as_json=true" in out
+    assert "--json" not in out
+    raw = json.loads(s.who("Каладвен", as_json=True))
+    assert len(raw["observations"]) == 9
+
+
+def test_position_keys_are_opt_in_in_mcp_and_preserve_fact_ids(db):
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE facts SET position = 1278")
+        fact_id = conn.execute("SELECT id FROM facts LIMIT 1").fetchone()[0]
+    assert "0:1278" not in s.facts("Каладвен")
+    assert "0:1278" in s.facts("Каладвен", positions=True)
+    assert f"#f{fact_id}" in s.facts("Каладвен")
+    assert "0:1278" not in s.neighbors(fact_id)
+    assert "0:1278" in s.neighbors(fact_id, positions=True)
 
 
 def test_list_entities_shows_id_for_use_with_who(db):

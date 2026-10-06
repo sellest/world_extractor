@@ -27,6 +27,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Callable
 
 from .cache import atomic_write_json
 from .schemas import ALL_SCHEMAS
@@ -190,19 +191,29 @@ def _discover_chunk_groups(schema_dir: Path) -> dict[str, list[Path]]:
     return groups
 
 
-def merge_all(output_root: Path, schemas: list[str] | None = None) -> list[Path]:
+def merge_all(
+    output_root: Path, schemas: list[str] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> list[Path]:
     schemas = schemas or ALL_SCHEMAS
     written = []
+    groups = []
     for schema_name in schemas:
         schema_dir = output_root / schema_name
         if not schema_dir.is_dir():
             continue
         for stem, paths in sorted(_discover_chunk_groups(schema_dir).items()):
-            envelopes = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
-            merged = merge_group(envelopes)
-            out_path = output_root / "merged" / schema_name / f"{stem}.json"
-            atomic_write_json(out_path, merged)
-            written.append(out_path)
+            groups.append((schema_name, stem, paths))
+    for index, (schema_name, stem, paths) in enumerate(groups):
+        if on_progress:
+            on_progress(index, len(groups), f"{schema_name}/{stem}")
+        envelopes = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+        merged = merge_group(envelopes)
+        out_path = output_root / "merged" / schema_name / f"{stem}.json"
+        atomic_write_json(out_path, merged)
+        written.append(out_path)
+    if on_progress:
+        on_progress(len(groups), len(groups), "complete")
     return written
 
 

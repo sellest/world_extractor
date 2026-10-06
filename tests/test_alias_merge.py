@@ -129,9 +129,14 @@ def test_check_names_covers_already_known_no_candidates_and_proposed(tmp_path):
 
 def test_check_names_skips_blank_lines(tmp_path):
     db_path = make_db(tmp_path, [("Baron Vex", [])])
-    results = am.check_names(["", "  ", "Baron Vex"], db_path, make_settings(tmp_path), FakeOllamaClient([]))
+    progress = []
+    results = am.check_names(
+        ["", "  ", "Baron Vex"], db_path, make_settings(tmp_path), FakeOllamaClient([]),
+        on_progress=lambda *tick: progress.append(tick),
+    )
     assert len(results) == 1
     assert results[0]["name"] == "Baron Vex"
+    assert progress == [(0, 1, "Baron Vex"), (1, 1, "complete")]
 
 
 def test_check_names_surfaces_a_failed_proposal_as_an_error_row(tmp_path):

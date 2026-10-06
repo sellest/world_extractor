@@ -19,6 +19,7 @@ import sqlite3
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Callable
 
 from world_index.build import normalize_name
 
@@ -119,6 +120,7 @@ def propose_match(
 
 def check_names(
     names: list[str], db_path: Path, settings, client: OllamaClient, prompts_dir: Path | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> list[dict]:
     """Runs the full Path 2 check for a batch of candidate new names:
     already-known short-circuit, similarity shortlist, and — when there's
@@ -127,10 +129,10 @@ def check_names(
     anything, that's apply_merge's job, only after the user confirms."""
     known = load_known_entities(db_path)
     results = []
-    for raw_name in names:
-        name = raw_name.strip()
-        if not name:
-            continue
+    names = [name.strip() for name in names if name.strip()]
+    for index, name in enumerate(names):
+        if on_progress:
+            on_progress(index, len(names), name)
         existing = already_known(name, known)
         if existing:
             results.append({"name": name, "status": "already_known", "matched": existing.canonical_name})
@@ -153,6 +155,8 @@ def check_names(
             "matched": proposal.matched_canonical_name if proposal.matches_existing else None,
             "confidence": proposal.confidence, "reasoning": proposal.reasoning,
         })
+    if on_progress:
+        on_progress(len(names), len(names), "complete")
     return results
 
 

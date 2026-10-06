@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import webbrowser
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -41,6 +42,7 @@ from extraction_pipeline.schemas import ALL_SCHEMAS
 
 AR_NO_MERGE = "Don't merge (new entity)"
 WORLD_HEADER = "World"
+UI_SCHEMAS = [schema for schema in ALL_SCHEMAS if schema != "threads"]
 
 README_TEXT = """
 **The World card at the top of the page** is the only place you pick
@@ -84,8 +86,8 @@ database is current", as five steps in the order they have to happen:
 5. **Rebuild world.db** — writes the database the desktop app answers from,
    keeping the previous copy in backup/.
 
-**Run all steps** does 1, 3, 4 and 5 in one click; step 2 is the hand-off
-you do yourself.
+**Run all steps** does 1, 4 and 5 in one click. Tick **Run alias check**
+to include step 3; step 2 is the hand-off you do yourself.
 
 ## System
 
@@ -145,6 +147,9 @@ _prompt_backups: dict[str, Path] = {}
 # Set while the key picker is being repainted, so its on_change doesn't
 # mistake "the list was rebuilt" for "the user chose another key".
 _suspend_key_select = False
+_all_running = False
+_all_started = 0.0
+_all_stages = 3
 
 
 def _as_path(value: str | None) -> Path | None:
@@ -455,7 +460,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     label="These notes are", value=layers.CANON,
                 ).classes("w-full")
                 schema_select = ui.select(
-                    ALL_SCHEMAS, label="Schemas (default: all)", multiple=True,
+                    UI_SCHEMAS, label="Schemas (default: all available)", multiple=True,
                 ).classes("w-full").props("use-chips")
                 dry_run_result = ui.label("")
 
@@ -578,7 +583,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     if not _pdf_ready():
                         return
                     globs = [f"{f}/*" for f in folder_select.value] or None
-                    schemas = schema_select.value or None
+                    schemas = schema_select.value or list(UI_SCHEMAS)
                     provider = PROVIDERS.get(settings.provider, settings.provider)
                     dry_run_result.set_text(f"running dry-run against {provider} ({settings.model})...")
                     # A real dry-run makes a few real, multi-second model calls — never
@@ -605,7 +610,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     if not _pdf_ready():
                         return
                     globs = [f"{f}/*" for f in folder_select.value] or ["*"]
-                    schemas = schema_select.value or None
+                    schemas = schema_select.value or list(UI_SCHEMAS)
                     qm.add_job(str(p.vault), str(p.root), globs, schemas,
                                dry_run_estimate=do_dry_run.last_estimate, layer=layer_select.value)
                     do_dry_run.last_estimate = None
@@ -666,19 +671,22 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     "together, and rebuild world.db — all inside the world's output folder."
                 )
                 fn_schema_select = ui.select(
-                    ALL_SCHEMAS, label="Schemas to merge (default: all)", multiple=True,
+                    UI_SCHEMAS, label="Schemas to merge (default: all available)", multiple=True,
                 ).classes("w-full").props("use-chips")
 
             with ui.card().classes("w-full"):
                 ui.label("Run all steps").classes("font-semibold")
                 ui.label(
-                    "Runs merge, alias check, combine and rebuild in order, pausing only if the "
-                    "alias check finds something that needs your decision. Step 2 is not included: "
+                    "Runs merge, combine and rebuild in order. Enable the optional alias check "
+                    "to check names against the existing database and review proposed matches. Step 2 is not included: "
                     "grouping names is a hand-off you do yourself, and it's only needed on a first "
                     "build or when new names have appeared."
                 ).classes("text-sm")
-                fn_all_status = ui.label("")
-                ui.button("Run all steps", on_click=lambda: do_run_all())
+                fn_all_alias_check = ui.checkbox("Run alias check", value=False)
+                fn_all_status = ui.label("Ready")
+                fn_all_progress = ui.linear_progress(value=0).classes("w-full")
+                ui.label("Progress counts stages and work items, not estimated time.").classes("text-xs")
+                fn_all_button = ui.button("Run all steps", on_click=lambda: do_run_all())
 
             with ui.card().classes("w-full"):
                 ui.label("1. Merge").classes("font-semibold")
@@ -1146,7 +1154,8 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             "entity_id": ui.number("Entity id (optional filter, instead of Entity)", value=None),
                             "from_": ui.input("From (episode order)"),
                             "to": ui.input("To (episode order)"),
-                            "quiet": ui.checkbox("Quiet (omit unverified facts)"),
+                            "quiet": ui.checkbox("Quiet (omit quote text)"),
+                            "positions": ui.checkbox("Show chunk:offset keys"),
                             "unverified": ui.checkbox("Include threads whose quote isn't in the note"),
                         }
                         q_json_checkbox = ui.checkbox("Raw JSON (matches --json)")
@@ -1358,7 +1367,7 @@ async def do_merge():
     p = _fn_paths()
     if p is None:
         return
-    schemas = fn_schema_select.value or None
+    schemas = fn_schema_select.value or list(UI_SCHEMAS)
     fn_merge_status.set_text("merging...")
     written = await run.io_bound(merge_mod.merge_all, p.process, schemas)
     fn_merge_status.set_text(f"merged {len(written)} note/schema group(s) into {p.merged}")
@@ -1432,11 +1441,11 @@ def _extra_sources() -> list[tuple[Path, str]]:
     return sources
 
 
-def _build_sources() -> tuple[list[tuple[Path, str]], str]:
+def _build_sources(p: world_registry.WorldPaths | None = None) -> tuple[list[tuple[Path, str]], str]:
     """(every result/ folder to build from, what's missing). The rebuild
     is from scratch, so a folder that isn't there is not merely skipped —
     everything it held disappears from the database."""
-    p = _paths(notify=False)
+    p = p or _paths(notify=False)
     candidates = ([(p.result, world_registry.CANON)] if p else []) + _extra_sources()
     sources = [(d, layer) for d, layer in candidates if d.is_dir()]
     missing = ", ".join(f"{d} ({layer})" for d, layer in candidates if not d.is_dir())
@@ -1465,86 +1474,135 @@ async def do_build_db():
         ui.notify("world.db build failed", type="negative")
 
 
+def _all_status(text: str) -> None:
+    fn_all_status.set_text(f"{text} — elapsed {_format_duration(time.monotonic() - _all_started)}")
+
+
+def _release_run_all() -> None:
+    global _all_running
+    _all_running = False
+    fn_all_button.enable()
+    fn_all_alias_check.enable()
+
+
+async def _run_all_step(
+    number: int, label: str, function, *args,
+    report_progress: bool = False, complete_stage: bool = True,
+):
+    # Worker threads publish only data. The timer updates widgets on the UI loop.
+    progress = (0, 0, "")
+
+    def on_progress(done: int, total: int, item: str):
+        nonlocal progress
+        progress = (done, total, item)
+
+    def refresh_progress():
+        done, total, item = progress
+        detail = f": {done}/{total} — {item}" if total else ""
+        fn_all_progress.set_value(round((number - 1 + (done / total if total else 0)) / _all_stages, 3))
+        _all_status(f"Stage {number}/{_all_stages} — {label}{detail}")
+
+    refresh_progress()
+    timer = ui.timer(0.1, refresh_progress)
+    try:
+        kwargs = {"on_progress": on_progress} if report_progress else {}
+        result = await run.io_bound(function, *args, **kwargs)
+        if complete_stage and getattr(result, "returncode", 0) == 0:
+            fn_all_progress.set_value(round(number / _all_stages, 3))
+        return result
+    finally:
+        timer.cancel()
+
+
 async def do_run_all():
-    """Merge -> alias check -> combine -> rebuild, one click. Uses the
-    exact same fields and functions as the four numbered steps above (and
-    updates their status labels too), so it's never out of sync with
-    running a step manually. Only pauses if alias check has a proposed
-    merge for you to confirm — see _render_alias_check_results's
-    on_applied hook."""
+    """Same backend operations as the individual buttons, with alias check opt-in."""
+    global _all_running, _all_started, _all_stages
+    if _all_running:
+        return
     p = _fn_paths()
     if p is None:
         return
+    _all_running = True
+    _all_started = time.monotonic()
+    check_aliases = bool(fn_all_alias_check.value)
+    _all_stages = 4 if check_aliases and p.db.is_file() else 3
+    fn_all_button.disable()
+    fn_all_alias_check.disable()
+    fn_all_progress.set_value(0)
+    awaiting_review = False
+    try:
+        schemas = fn_schema_select.value or list(UI_SCHEMAS)
+        written = await _run_all_step(1, "Merge note groups", merge_mod.merge_all, p.process, schemas, report_progress=True)
+        fn_merge_status.set_text(f"merged {len(written)} note/schema group(s) into {p.merged}")
 
-    fn_all_status.set_text("merging...")
-    schemas = fn_schema_select.value or None
-    written = await run.io_bound(merge_mod.merge_all, p.process, schemas)
-    fn_merge_status.set_text(f"merged {len(written)} note/schema group(s) into {p.merged}")
-
-    if not p.name_groups.is_file():
-        fn_all_status.set_text(
-            f"stopped: {p.name_groups} not found — build it in step 2 (Alias review) first"
-        )
-        return
-    if not p.db.is_file():
-        # First run for a world: world.db is step 4's output, so
-        # there's nothing to check new names against yet. Skipping keeps
-        # the run going — stopping here would dead-end every first run,
-        # since the only way to get a db is to finish this one.
-        fn_check_status.set_text(
-            f"skipped — {p.db} doesn't exist yet, nothing to check against on a first run"
-        )
+        if not p.name_groups.is_file():
+            _all_status(f"Stopped: {p.name_groups} not found — build it in step 2 (Alias review) first")
+            return
         fn_alias_review_column.clear()
-        await _finish_run_all(p)
-        return
+        if not check_aliases or not p.db.is_file():
+            fn_check_status.set_text(
+                "skipped — Run alias check is unchecked" if not check_aliases else
+                f"skipped — {p.db} doesn't exist yet, nothing to check against on a first run"
+            )
+            await _finish_run_all(p)
+            return
 
-    fn_all_status.set_text("collecting names...")
-    names = await run.io_bound(lambda: sorted(ln.collect_names(p.merged)))
+        names = await _run_all_step(2, "Collect names", lambda: sorted(ln.collect_names(p.merged)), complete_stage=False)
+        if not names:
+            fn_check_status.set_text("no names found under merged/ — nothing to check")
+            await _finish_run_all(p)
+            return
+        client = _client_or_notify()
+        if client is None:
+            _all_status("Stopped: the active model isn't usable — see System → Setup")
+            return
+        results = await _run_all_step(2, "Alias check (names)", am.check_names, names, p.db, settings, client, report_progress=True)
+        fn_check_status.set_text(f"{len(results)} name(s) checked")
+        proposed = sum(r["status"] == "proposed" for r in results)
+        awaiting_review = bool(proposed)
+        if proposed:
+            _all_status(f"Waiting for your decision on {proposed} alias proposal(s) below — apply confirmed merges to continue")
 
-    if not names:
-        fn_check_status.set_text("no names found under merged/ — nothing to check")
-        fn_alias_review_column.clear()
-        await _finish_run_all(p)
-        return
+        async def _on_alias_settled():
+            await _finish_run_all(p)
 
-    client = _client_or_notify()
-    if client is None:
-        fn_all_status.set_text("stopped: the active model isn't usable — see System → Setup")
-        return
-    fn_all_status.set_text(f"checking {len(names)} name(s)...")
-    results = await run.io_bound(am.check_names, names, p.db, settings, client)
-    fn_check_status.set_text(f"{len(results)} name(s) checked")
-    if any(r["status"] == "proposed" for r in results):
-        fn_all_status.set_text("review the proposed alias merges below, then continue")
-
-    async def _on_alias_settled():
-        await _finish_run_all(p)
-
-    await _render_alias_check_results(fn_alias_review_column, results, p.name_groups, on_applied=_on_alias_settled)
+        await _render_alias_check_results(fn_alias_review_column, results, p.name_groups, on_applied=_on_alias_settled)
+    except Exception as e:
+        awaiting_review = False
+        _all_status(f"Stopped: {e}")
+        ui.notify(f"Build stopped: {e}", type="negative")
+    finally:
+        if not awaiting_review:
+            _release_run_all()
 
 
 async def _finish_run_all(p: world_registry.WorldPaths):
-    fn_all_status.set_text("combining...")
-    written = await run.io_bound(ce.combine_all, p.merged, p.name_groups, p.result)
-    fn_combine_status.set_text(f"wrote {len(written)} file(s) to {p.result}")
+    try:
+        written = await _run_all_step(_all_stages - 1, "Combine schemas", ce.combine_all, p.merged, p.name_groups, p.result, report_progress=True)
+        fn_combine_status.set_text(f"wrote {len(written)} file(s) to {p.result}")
 
-    sources, missing = _build_sources()
-    if not sources:
-        fn_all_status.set_text(f"stopped: no result/ folder to build from ({missing})")
-        return
-    if missing:
-        fn_build_status.set_text(f"building without: {missing} — none of it will be in the database")
+        sources, missing = _build_sources(p)
+        if not sources:
+            _all_status(f"Stopped: no result/ folder to build from ({missing})")
+            return
+        if missing:
+            fn_build_status.set_text(f"building without: {missing} — none of it will be in the database")
 
-    fn_all_status.set_text("rebuilding world.db...")
-    result = await run.io_bound(fn.build_world_db, sources, p.db)
-    if result.returncode == 0:
-        fn_build_status.set_text(f"rebuilt {p.db}")
-        fn_all_status.set_text("done — world.db rebuilt")
-        ui.notify("world.db rebuilt")
-    else:
-        fn_build_status.set_text(f"build failed (exit {result.returncode}): {result.stderr[-2000:]}")
-        fn_all_status.set_text("stopped: world.db rebuild failed")
-        ui.notify("world.db build failed", type="negative")
+        p.out.mkdir(parents=True, exist_ok=True)
+        result = await _run_all_step(_all_stages, f"Rebuild world.db from {len(sources)} source folder(s)", fn.build_world_db, sources, p.db)
+        if result.returncode == 0:
+            fn_build_status.set_text(f"rebuilt {p.db}")
+            _all_status("Done — world.db rebuilt" + (f"; excluded missing sources: {missing}" if missing else ""))
+            ui.notify("world.db rebuilt")
+        else:
+            fn_build_status.set_text(f"build failed (exit {result.returncode}): {result.stderr[-2000:]}")
+            _all_status("Stopped: world.db rebuild failed — see step 5 for details")
+            ui.notify("world.db build failed", type="negative")
+    except Exception as e:
+        _all_status(f"Stopped: {e}")
+        ui.notify(f"Build stopped: {e}", type="negative")
+    finally:
+        _release_run_all()
 
 
 async def do_query():

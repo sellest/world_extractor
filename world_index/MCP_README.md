@@ -3,9 +3,10 @@
 Exposes the eight world queries (`who`, `facts`, `search`, `related`,
 `threads`, `timeline`, `where`, `unexecuted`), the three source-checking
 tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
-without already knowing a name), and `list_worlds`/`select_world` as
-MCP tools so the **Claude desktop app** — plain chat, no terminal — can
-answer world questions.
+without already knowing a name), `list_worlds`/`select_world`, and two
+published-lore lookups (`lore_search`, `lore_page`) as MCP tools so the
+**Claude desktop app** — plain chat, no terminal — can answer world
+questions.
 
 Every tool returns the same Markdown the CLI prints (it shares
 `world_index.render`): each fact line is `"quote" — [[note]] (layer)`, output
@@ -115,6 +116,28 @@ cheapest first:
   status document end to end.
 
 `facts` and `search` print the id to pass, as `#fN` after each quote.
+
+`facts` groups quotes beneath one `[[note path]]` heading per note. When a
+page has one layer it is named once in the header; mixed layers remain tagged
+on each quote. `who` collapses identical observations within each layer and
+keeps their source links. For its complete original observation list, call
+`who(..., as_json=true)`.
+
+`related` also groups relationships by note. A uniform layer is stated once
+in the header; mixed layers have separate layer subheadings within each note.
+Exact duplicate relationships (including their evidence quote and direction)
+are collapsed within the same layer, even across notes, with the additional
+source links retained.
+
+Markdown also collapses equal quote/layer facts across notes and equal
+entity/kind/quote/layer rows in `neighbors`, retaining the requested target
+fact id. This applies to each returned page; stored rows, raw JSON, counts,
+and pagination offsets remain unchanged. `positions=true` preserves distinct
+document positions in `facts` and `neighbors` for chronology.
+
+Position keys (`chunk:offset`) are hidden by default. Pass `positions=true`
+to `facts`, `timeline`, or `neighbors` when merging separate answers into
+chronology. Keys compare only within the same note; they are not file offsets.
 `note_context` returns `mode: section|window` (a window when the section is
 too long, the note has no headings, or the enclosing block is too short to say
 anything) and `quote_found: false` when the quote is no longer in the note
@@ -126,6 +149,36 @@ is an all-bold line the author used as a separator rather than a `#` heading.
 Most notes in this vault carry their structure that way, and it is usually a
 heading in all but syntax; treat it as the weaker of the two signals.
 
+## Published lore (the Forgotten Realms wiki)
+
+Two tools read the **published setting** instead of a world:
+
+- **`lore_search(query)`** — matching wiki article titles, each with its
+  opening sentence. That sentence is synthesized here, not supplied: this wiki
+  returns no search snippets (`srprop=snippet` and the REST `/search/page`
+  endpoint both come back empty), so `search` opens the top hits in one batched
+  request to annotate them. It also means there is no result total — only
+  whether more exist.
+- **`lore_page(title)`** — one article: its infobox as fields, then the prose,
+  paged like `read_note`. Citations, templates, navigation and image markup are
+  stripped, which takes roughly 40% off the source. Redirects are followed and
+  reported. The url comes back because the wiki is CC BY-SA.
+
+They take **no `world=` argument** and need no database — nothing here came
+from a vault, so tagging it with a world would imply it did. Content is fetched
+live and never stored.
+
+**Published lore is not this world's canon.** A campaign contradicts the books
+freely, and where the two disagree the notes win. Say which source an answer
+came from, and never fold a wiki claim into a list of extracted facts as if it
+were one. Use these for background the notes assume the reader already has —
+who the Zhentarim are, what a beholder can do — not for what happened at the
+table.
+
+Known cosmetic wrinkle: a few infobox fields are template flags rather than
+facts (`inhabitants: yes`). They are left in rather than filtered, since a
+`yes` is occasionally load-bearing and dropping it silently is worse.
+
 ## Standing rule for the model
 
 Same as the skill: **answer world questions only from these tools.** Do not
@@ -135,6 +188,11 @@ note text: `note_context` and `read_note` are how a note gets read, because
 they resolve the path against the vault the index was built from and say so
 when it no longer exists. Quote; don't paraphrase loosely. Geography and
 affiliation come only from tool output.
+
+`lore_search`/`lore_page` are the one exception to "these tools are the world":
+they are a *different source*, not another index query. A question about this
+campaign is answered from the index even when the wiki has an article on the
+same name, and an answer that draws on both says which part came from where.
 
 ## Notes
 

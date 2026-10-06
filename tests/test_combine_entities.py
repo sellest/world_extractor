@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from extraction_pipeline.combine_entities import combine_all, combine_entities, main
+from extraction_pipeline.schemas import ALL_SCHEMAS
 
 
 def _entity(name, **overrides):
@@ -157,10 +158,13 @@ def test_combine_writes_the_layer_of_every_note(tmp_path: Path):
     groups = tmp_path / "name_groups.json"
     groups.write_text(json.dumps({"groups": []}), encoding="utf-8")
 
-    combine_all(tmp_path / "merged", groups, tmp_path / "result")
+    progress = []
+    combine_all(tmp_path / "merged", groups, tmp_path / "result", on_progress=lambda *tick: progress.append(tick))
 
     layers = json.loads((tmp_path / "result" / "note_layers.json").read_text(encoding="utf-8"))
     assert layers == {"chapters/01. X.md": "canon", "journals/diary.md": "account"}
+    total = len(ALL_SCHEMAS) + 1
+    assert progress[-2:] == [(total - 1, total, "note layers"), (total, total, "complete")]
 
 
 def test_layers_written_before_the_rename_are_read_as_canon_and_account(tmp_path: Path):

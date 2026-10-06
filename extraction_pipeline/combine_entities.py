@@ -21,6 +21,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Callable
 
 from .cache import atomic_write_json
 from .merge import _dedupe_preserve_order, _merge_facts, _merge_scalar_or_list
@@ -126,11 +127,16 @@ def note_layers(merged_root: Path) -> dict[str, str]:
     return layers
 
 
-def combine_all(merged_root: Path, groups_path: Path, out_root: Path) -> list[Path]:
+def combine_all(
+    merged_root: Path, groups_path: Path, out_root: Path,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> list[Path]:
     groups, name_to_group = _load_groups(groups_path)
 
     written = []
-    for schema_name in ALL_SCHEMAS:
+    for index, schema_name in enumerate(ALL_SCHEMAS):
+        if on_progress:
+            on_progress(index, len(ALL_SCHEMAS) + 1, schema_name)
         schema_dir = merged_root / schema_name
         if not schema_dir.is_dir():
             continue
@@ -149,12 +155,16 @@ def combine_all(merged_root: Path, groups_path: Path, out_root: Path) -> list[Pa
         atomic_write_json(out_path, {"schema": schema_name, "entity_count": len(combined), "entities": combined})
         written.append(out_path)
 
+    if on_progress:
+        on_progress(len(ALL_SCHEMAS), len(ALL_SCHEMAS) + 1, "note layers")
     layers = note_layers(merged_root)
     if layers:
         layers_path = out_root / "note_layers.json"
         atomic_write_json(layers_path, layers)
         written.append(layers_path)
 
+    if on_progress:
+        on_progress(len(ALL_SCHEMAS) + 1, len(ALL_SCHEMAS) + 1, "complete")
     return written
 
 
