@@ -4,7 +4,7 @@ __pycache__/
 *.py[cod]
 
 # Develpopment and build artifacts
-asssignments/
+assignments/
 artifacts/
 
 # Test, coverage, and packaging output
