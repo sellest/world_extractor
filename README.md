@@ -1,16 +1,50 @@
 # World Index
 
-Turns a folder of worldbuilding notes (a TTRPG campaign, a novel series, a
-shared setting) into a database you can ask questions
-of — "who is Rezmir", "what happened in chapter 3", "which plot threads are
-still open" — in Claude Desktop or the ChatGPT desktop app.
+**A memory for your campaign that an AI assistant can actually search.**
 
-Claude or OpenAI models read your notes and pull out characters, locations,
-events, plot threads and relationships, keeping quotes and source references
-for each fact. The result is an ordinary database file in your own folder.
-Ollama is an optional alternative for running extraction locally.
+World Index turns a campaign's notes into a searchable database of facts and serves it to Claude (or any MCP client) through a set of tools. You ask a question in plain words — *"what was the name of the first mate on Kaladwen's ship?"* — and the assistant looks it up in your notes instead of guessing, with a link back to the exact note the answer came from.
 
-## What you need
+It is not an AI game master. It does not write your campaign or run your sessions. It is a prep tool: it lets you work on your world with an assistant that knows what you have already written. And it's token-efficitent.
+
+---
+
+## Why
+
+Long campaigns outgrow their GM's memory. After a year of play you have hundreds of notes: NPC cards, session logs, lore, the player's journal, plans that changed three times. The answer to "did I already name this tavern?" is somewhere in there, but finding it takes longer than inventing a new one — and that is how contradictions creep in.
+
+An AI assistant could help, but only if it can see the notes. Pasting documents into a chat does not scale: a big campaign does not fit, and the assistant forgets everything the next day. World Index solves this the other way round: the notes stay where they are, and the assistant gets tools to search them when it needs to.
+
+## What it does
+
+- **Extracts facts from your notes.** Each note is broken into short, self-contained facts about people, places, items and events, and every fact keeps a link to the note it came from.
+- **Separates what is true from what the players think.** Facts are kept in two layers: **canon** — the GM's notes, what is actually true in the world, and **account** — the players' journal, what they saw and believe. The assistant can tell "the cultist is lying" from "the player wrote down a lie".
+- **Answers with sources.** Every answer can be traced to a note, and the full note can be opened to read the context around a fact.
+- **Holds several worlds.** Each campaign is its own world. A published sourcebook can be loaded as a world too as **reference**, so the assistant can check official lore without mixing it into your canon.
+- **Knows the published setting.** For Forgotten Realms campaigns, the assistant can also search the Forgotten Realms wiki — clearly labeled as published lore, never confused with your notes. Where the two disagree, your notes win.
+
+
+## How it works
+
+1. **Extraction.** A pipeline reads the campaign notes (markdown), splits them into facts with an LLM, and links each fact to its entities and its source note.
+2. **Storage.** Everything goes into a single SQLite database per world, with full-text search over the facts.
+3. **Serving.** An MCP server exposes the database to the assistant through a small set of tools.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `list_worlds` / `select_world` | Choose which campaign to work with |
+| `search` | Full-text search across facts, with boolean queries |
+| `facts` | All facts about an entity |
+| `who` | Find people by role or description |
+| `where` | Which notes mention an entity, and how often |
+| `read_note` | Read a note in full, paged |
+| `note_context` | The text around a specific fact, to see it in context |
+| `lore_search` / `lore_page` | Search and read the Forgotten Realms wiki (published lore) |
+
+## Getting started
+
+### What you need
 
 - **Windows or macOS.**
 - **Python 3.10 or newer** — developed and tested on 3.14.
@@ -21,7 +55,7 @@ Ollama is an optional alternative for running extraction locally.
   for asking questions about the finished database. You can
   also check the database through the dashboard's query tool.
 
-## Install
+### Install
 
 From the project folder on Windows:
 
@@ -39,7 +73,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Run the dashboard
+### Run the dashboard
 
 ```powershell
 python -m extraction_pipeline.control.app
@@ -48,7 +82,7 @@ python -m extraction_pipeline.control.app
 It opens <http://127.0.0.1:8801> in your browser. Everything below happens
 there; the Help tab inside repeats these steps in more detail.
 
-## Using it
+### Using it
 
 **First, set up the model.** Open **System → Setup**, select **Claude** or
 **ChatGPT**, add your API key, and choose an extraction model from the
@@ -104,7 +138,7 @@ new report. A failed grouping call stops the build before combining or rebuildin
 Under **System** you'll find model setup, a query tool for checking what
 landed in the database, and the desktop app connections.
 
-## Optional: local extraction with Ollama
+### Optional: local extraction with Ollama
 
 If you prefer local extraction, install [Ollama](https://ollama.com) and
 choose **Local (Ollama)** in **System → Setup**. The dashboard checks your
@@ -125,7 +159,7 @@ automatic name grouping still sends the name list to that provider. For a
 workflow without API calls, leave those keys unset and use the manual
 name-grouping hand-off instead.
 
-## Asking questions in Claude Desktop or ChatGPT desktop
+### Asking questions in Claude Desktop or ChatGPT desktop
 
 In **System → MCP Setup**, choose **Claude Desktop** or **ChatGPT desktop /
 Codex**, then press **Install / update** and restart that client. Both use
@@ -144,7 +178,7 @@ local server there requires a separate plugin through a
 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels);
 the dashboard's installer configures desktop access.
 
-## Where your data lives
+### Where your data lives
 
 Your notes are never modified. Everything generated goes under the output
 folder you chose:
@@ -161,14 +195,14 @@ folder you chose:
 Delete `process\` and you'll pay for the extraction again; delete
 `world.db` and you can rebuild it in a minute from `result\`.
 
-## Running it from a terminal instead
+### Running it from a terminal instead
 
 Every step the dashboard does is a command you can run yourself — see
 [extraction_readme.md](extraction_readme.md) for the pipeline and
 [world_index/MCP_README.md](world_index/MCP_README.md) for the
 database and desktop app wiring.
 
-## Tests
+### Tests
 
 ```powershell
 python -m pytest -q
