@@ -13,8 +13,33 @@ Every tool returns the same Markdown the CLI prints (it shares
 is capped at ~1500 tokens, a truncated result ends `… showing X of Y, use
 --limit for more`, and an empty result is `no matches`.
 
-The Claude Code `world` skill (`.claude/skills/world/`) is the equivalent
-for Claude Code. Use that in the terminal / IDE; use this in the desktop app.
+## Shared assistant instructions
+
+[instructions.md](instructions.md) contains the shared rules for evidence,
+citations, layers, world selection, source context, and published lore. The
+server sends this file as its MCP instructions when a client connects. These
+rules belong to World Index and do not depend on a client's local skill folder.
+Restart your client's World Index MCP server after changing the instructions.
+
+The [CLI guide](CLI_README.md) documents the equivalent terminal queries.
+Claude Code can use the small [world skill adapter](claude_code/SKILL.md) to
+discover those queries and load the same shared instructions. Install it locally
+from the repository root:
+
+```powershell
+New-Item -ItemType Directory -Force .claude/skills/world
+Copy-Item world_index/claude_code/SKILL.md .claude/skills/world/SKILL.md
+```
+
+On macOS or Linux:
+
+```bash
+mkdir -p .claude/skills/world
+cp world_index/claude_code/SKILL.md .claude/skills/world/SKILL.md
+```
+
+`.claude/` is ignored by Git. The adapter template, shared instructions, and CLI
+guide stay tracked under `world_index/`. MCP clients do not need the local adapter.
 
 ## Prerequisites
 

@@ -13,6 +13,33 @@ from world_index import mcp_server as s  # noqa: E402
 from world_index import render  # noqa: E402
 from world_index.build import build  # noqa: E402
 
+
+def test_mcp_initialization_supplies_shared_instructions():
+    import anyio
+    from mcp import ClientSession
+
+    expected = Path(s.__file__).with_name("instructions.md").read_text(encoding="utf-8")
+
+    async def connect():
+        client_write, server_read = anyio.create_memory_object_stream(10)
+        server_write, client_read = anyio.create_memory_object_stream(10)
+
+        async def serve():
+            await s.mcp._mcp_server.run(server_read, server_write,
+                                       s.mcp._mcp_server.create_initialization_options())
+
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(serve)
+                async with ClientSession(client_read, client_write) as client:
+                    initialized = await client.initialize()
+                    assert initialized.instructions == expected
+                    listed = await client.list_tools()
+                    assert {tool.name for tool in listed.tools} == set(TOOLS)
+                tasks.cancel_scope.cancel()
+
+    anyio.run(connect)
+
 TOOLS = [
     "list_worlds", "select_world", "list_entities",
     "who", "facts", "search", "related", "threads", "timeline", "where",

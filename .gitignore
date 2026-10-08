@@ -6,6 +6,7 @@ __pycache__/
 # Develpopment and build artifacts
 assignments/
 artifacts/
+CLAUDE.md
 
 # Test, coverage, and packaging output
 .pytest_cache/
@@ -24,8 +25,7 @@ dist/
 
 # Machine-local Claude and Codex state
 .codex/
-.claude/settings.local.json
-.claude/scheduled_tasks.lock
+.claude/
 
 # Extraction dashboard runtime state and logs
 extraction_pipeline/control/_state/

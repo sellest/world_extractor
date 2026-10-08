@@ -5,7 +5,8 @@ history. Wraps the exact same CLI command you'd type by hand — no
 duplicated pipeline logic here. Also hosts the Setup tab (GPU + Ollama
 model detection/install).
 
-Run: python -m extraction_pipeline.control.app
+Run from the project root: python main.py
+Or directly: python -m extraction_pipeline.control.app
 """
 from __future__ import annotations
 

@@ -3,10 +3,10 @@ pydantic>=2.0
 pyyaml>=6.0
 requests>=2.32
 
-# pdf sourcebook conversion (optional — only needed for pdf_convert)
-pymupdf>=1.24
+# PDF sourcebook conversion (also imported by the dashboard)
+pymupdf>=1.24.3
 
-# frontier model providers (optional — only needed to extract with Claude or ChatGPT)
+# Claude and OpenAI providers (extraction and automatic name grouping)
 anthropic>=1.2
 openai>=3.6
 
@@ -19,3 +19,5 @@ mcp>=1.2,<2
 
 # tests
 pytest>=8.0
+anyio>=4.10,<5
+httpx2>=2.7,<3

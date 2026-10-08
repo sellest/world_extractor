@@ -26,6 +26,12 @@ An AI assistant could help, but only if it can see the notes. Pasting documents 
 2. **Storage.** Everything goes into a single SQLite database per world, with full-text search over the facts.
 3. **Serving.** An MCP server exposes the database to the assistant through a small set of tools.
 
+The server supplies shared [query instructions](world_index/instructions.md)
+for citations, source layers, and interpreting evidence. These are part of World
+Index, independent of the client. For terminal usage, see the
+[CLI guide](world_index/CLI_README.md); the optional Claude Code adapter and
+its local installation are described in the [MCP guide](world_index/MCP_README.md).
+
 ## Tools
 
 | Tool | What it does |
@@ -72,11 +78,20 @@ pip install -r requirements.txt
 
 ### Run the dashboard
 
+Activate venv in the project folder
+
 ```powershell
-python -m extraction_pipeline.control.app
+.\.venv\Scripts\Activate.ps1
+```
+
+```powershell
+python main.py
 ```
 
 It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn about the process.
+
+The launcher starts the dashboard implemented in `extraction_pipeline/control/app.py`.
+The `.venv` folder contains the Python environment and dependencies, not the app's source.
 
 ### Limitations
 

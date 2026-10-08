@@ -1,5 +1,5 @@
 """
-MCP server exposing the world index to the Claude desktop app.
+MCP server exposing the world index to Claude, ChatGPT, and other MCP clients.
 
 Each tool is a thin wrapper: resolve the query through world_index.query,
 format it through world_index.render — the same rendering the CLI uses, so
@@ -48,7 +48,8 @@ from .cli import _check_staleness
 VALID_LAYERS = set(ALL_LAYERS)
 VALID_KINDS = {"character", "location", "item", "faction", "event", "thread"}
 
-mcp = FastMCP("world")
+INSTRUCTIONS_PATH = Path(__file__).with_name("instructions.md")
+mcp = FastMCP("world", instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"))
 _conns: dict[str, sqlite3.Connection] = {}
 _active_world: str | None = None
 
