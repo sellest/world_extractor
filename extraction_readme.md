@@ -134,6 +134,16 @@ before asking the model to solve it in Step 4.
 
 ## Step 4 — Group name variants (required before Step 5)
 
+In the dashboard, **Run all steps** includes this automatically when a
+Claude or OpenAI API key is available. Grouping uses Opus (`claude-opus-5`)
+or Sol (`gpt-6-sol`) independently of the extraction model. With local
+extraction, a saved Claude key is preferred, then an OpenAI key. Calls are
+billed to that key. Complete existing groups are reused until new names
+appear or the prompt version changes; regeneration keeps the previous
+report in `name_groups.previous.json`. Without an API key, use the manual
+hand-off in the dashboard. The CLI command below uses the configured
+provider and model unless `--model` overrides the model.
+
 ```powershell
 python -m extraction_pipeline.group_names --root "<out>/process/merged" --out "<out>/process/name_groups.json" [--model NAME]
 ```

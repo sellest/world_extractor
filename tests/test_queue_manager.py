@@ -36,6 +36,31 @@ def test_add_and_remove_job(tmp_path: Path):
     assert qm.remove_job("nope") is False
 
 
+def test_exclusive_extraction_starts_immediately_and_leaves_queue_paused(tmp_path):
+    launches = []
+    qm = make_qm(tmp_path, launches)
+    job = qm.start_exclusive_job("vault", "output", ["*"], ["characters"], "canon")
+    assert launches[0][0] == job
+    assert qm.active["job"] == job
+    assert qm.paused and not qm.queue
+    launches[0][1].finish()
+    qm.poll()
+    assert qm.active is None
+    assert qm.get_history()[0]["id"] == job.id
+
+
+def test_exclusive_extraction_refuses_to_overtake_queued_work(tmp_path):
+    import pytest
+
+    launches = []
+    qm = make_qm(tmp_path, launches)
+    qm.add_job("vault", "out", ["*"], None)
+    with pytest.raises(RuntimeError, match="Finish or clear"):
+        qm.start_exclusive_job("other", "out", ["*"], ["characters"], "canon")
+    assert not launches
+    assert len(qm.queue) == 1
+
+
 def test_try_start_next_launches_the_first_queued_job(tmp_path: Path):
     launches = []
     qm = make_qm(tmp_path, launches)

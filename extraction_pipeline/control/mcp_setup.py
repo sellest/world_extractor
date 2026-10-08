@@ -1,6 +1,6 @@
 """
-MCP Setup — merges the world_index MCP server into the Claude desktop
-app's config (claude_desktop_config.json), so world questions can be
+MCP Setup — registers the world_index server in Claude Desktop's JSON
+config or ChatGPT desktop / Codex's shared TOML config, so questions can be
 answered in the desktop app's plain chat, no terminal. Mirrors the manual
 steps in world_index/MCP_README.md exactly; this just computes the
 entry from the running interpreter/repo instead of hand-typing it, and
@@ -12,16 +12,28 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from ..cache import atomic_write_json
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+CLIENTS = {"claude": "Claude Desktop", "chatgpt": "ChatGPT desktop / Codex"}
 
 
-def default_config_path() -> Path:
+def _server_key(client: str) -> str:
+    if client not in CLIENTS:
+        raise ValueError(f"Unknown MCP client: {client}")
+    return "mcp_servers" if client == "chatgpt" else "mcpServers"
+
+
+def default_config_path(client: str = "claude") -> Path:
     """The Claude desktop app's config file. Windows and macOS only — the
     desktop app doesn't ship for Linux."""
+    _server_key(client)
+    if client == "chatgpt":
+        root = Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else Path.home() / ".codex"
+        return root / "config.toml"
     if sys.platform == "win32":
         return Path(os.environ["APPDATA"]) / "Claude" / "claude_desktop_config.json"
     return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
@@ -53,11 +65,18 @@ def build_world_server_entry(
     return entry
 
 
-def read_config(config_path: Path) -> dict:
+def read_config(config_path: Path, client: str = "claude") -> dict:
     """The existing config, or an empty dict if the file doesn't exist yet
     (a fresh desktop app install with no MCP servers configured)."""
+    _server_key(client)
     if not config_path.is_file():
+        if client == "chatgpt":
+            import tomlkit
+            return tomlkit.document()
         return {}
+    if client == "chatgpt":
+        import tomlkit
+        return tomlkit.parse(config_path.read_text(encoding="utf-8"))
     return json.loads(config_path.read_text(encoding="utf-8"))
 
 
@@ -73,12 +92,12 @@ def merge_world_server(config: dict, entry: dict) -> dict:
     return merged
 
 
-def describe_status(config_path: Path, entry: dict) -> dict:
+def describe_status(config_path: Path, entry: dict, client: str = "claude") -> dict:
     """Read-only check: does the config file exist, what other MCP
     servers are already registered, is "world" present, and if so does
     it already match `entry` — without writing anything."""
-    config = read_config(config_path)
-    servers = config.get("mcpServers", {})
+    config = read_config(config_path, client)
+    servers = config.get(_server_key(client), {})
     current = servers.get("world")
     return {
         "config_exists": config_path.is_file(),
@@ -88,12 +107,40 @@ def describe_status(config_path: Path, entry: dict) -> dict:
     }
 
 
-def install(config_path: Path, entry: dict) -> dict:
+def preview(entry: dict, client: str = "claude") -> tuple[str, str]:
+    key = _server_key(client)
+    if client == "chatgpt":
+        import tomlkit
+        return "toml", tomlkit.dumps({key: {"world": entry}})
+    return "json", json.dumps({key: {"world": entry}}, indent=2)
+
+
+def install(config_path: Path, entry: dict, client: str = "claude") -> dict:
     """Merges `entry` into the config at config_path and writes it back
     atomically. If the file already existed, a `.bak` copy is kept
     alongside it first — this edits a file outside the repo/git's safety
     net, so an accidental bad merge should be trivially recoverable."""
-    config = read_config(config_path)
+    config = read_config(config_path, client)
+    if client == "chatgpt":
+        import tomlkit
+        key = _server_key(client)
+        if key not in config:
+            config[key] = tomlkit.table()
+        config[key]["world"] = entry
+        text = tomlkit.dumps(config)
+        tomlkit.parse(text)  # validate before touching the existing file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        if config_path.is_file():
+            shutil.copy2(config_path, config_path.with_name(config_path.name + ".bak"))
+        fd, tmp_name = tempfile.mkstemp(dir=config_path.parent, prefix=".tmp-", suffix=".toml")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp_name, config_path)
+        finally:
+            if os.path.exists(tmp_name):
+                os.remove(tmp_name)
+        return config
     if config_path.is_file():
         shutil.copy2(config_path, config_path.with_name(config_path.name + ".bak"))
     merged = merge_world_server(config, entry)

@@ -5,7 +5,7 @@ Exposes the eight world queries (`who`, `facts`, `search`, `related`,
 tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
 without already knowing a name), `list_worlds`/`select_world`, and two
 published-lore lookups (`lore_search`, `lore_page`) as MCP tools so the
-**Claude desktop app** — plain chat, no terminal — can answer world
+**Claude Desktop or ChatGPT desktop** — plain chat, no terminal — can answer world
 questions.
 
 Every tool returns the same Markdown the CLI prints (it shares
@@ -23,7 +23,43 @@ pip install "mcp>=1.2,<2"          # already in requirements.txt
 python -m world_index.build ...  # world.db must exist
 ```
 
-## Register it with the Claude desktop app
+## Register through the dashboard
+
+Open **System → MCP Setup**, choose **Claude Desktop** or **ChatGPT desktop /
+Codex**, then press **Install / update** and restart the selected client.
+The installer uses the running Python environment, preserves other servers
+and settings, and backs up an existing config as `<config filename>.bak`.
+The server reads the saved world registry, so the dashboard installation
+does not need a fixed `WORLD_DB` path.
+
+## Register manually with ChatGPT desktop / Codex
+
+The ChatGPT desktop app, Codex CLI and IDE extension share MCP settings in
+`~/.codex/config.toml`. If `CODEX_HOME` is set, use its `config.toml` instead.
+Add a stdio server using your project's absolute paths:
+
+```toml
+[mcp_servers.world]
+command = "/absolute/path/to/qwen/.venv/bin/python"
+args = ["-m", "world_index.mcp_server"]
+cwd = "/absolute/path/to/qwen"
+
+[mcp_servers.world.env]
+PYTHONPATH = "/absolute/path/to/qwen"
+```
+
+On Windows, use the environment's `.venv/Scripts/python.exe` and Windows
+paths (forward slashes work in TOML strings). Restart the client after
+saving. You can also add the server in **Settings → MCP servers**. See the
+[official MCP documentation](https://learn.chatgpt.com/docs/extend/mcp).
+
+This config connects a desktop client. ChatGPT on the web does not read
+local config files; it needs a plugin connection through a public endpoint
+or [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+The existing stdio server can be used through that tunnel, but the dashboard
+does not create or manage tunnels.
+
+## Register manually with the Claude desktop app
 
 Edit the app's config file:
 

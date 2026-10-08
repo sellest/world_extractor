@@ -155,6 +155,19 @@ class QueueManager:
 
     # ---- lifecycle ----
 
+    def start_exclusive_job(self, vault: str, out: str, only_globs: list[str],
+                            schemas: list[str], layer: str) -> Job:
+        """Run extraction for a complete world update, keeping the queue paused."""
+        if self.active is not None or self.queue:
+            raise RuntimeError("Finish or clear the extraction queue before updating a world.")
+        self.paused = True
+        job = self.add_job(vault, out, only_globs, schemas, layer=layer)
+        self.queue.remove(job)
+        self._save()
+        process = self._launch_fn(job, self.status_path)
+        self.active = {"job": job, "process": process, "started_at": _now()}
+        return job
+
     def try_start_next(self) -> None:
         if self.active is not None or self.paused or not self.queue:
             return

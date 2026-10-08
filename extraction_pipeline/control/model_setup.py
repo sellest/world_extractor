@@ -38,7 +38,7 @@ _CONCURRENCY_LINE = re.compile(r'^concurrency:\s*.*$', re.MULTILINE)
 # number. An API call spends nearly all its wall time waiting on the
 # network, so running several at once is the difference between a
 # full-vault scan taking hours and taking days.
-DEFAULT_CONCURRENCY = {"ollama": 1, "anthropic": 8, "openai": 8, "gigachat": 8}
+DEFAULT_CONCURRENCY = {"ollama": 1, "anthropic": 8, "openai": 8}
 
 
 def recommend_model(vram_gb: float) -> dict:

@@ -8,7 +8,6 @@ import json
 from types import SimpleNamespace
 
 import anthropic
-import httpx
 import httpx2
 import openai
 import pytest
@@ -16,7 +15,7 @@ import pytest
 from extraction_pipeline import api_keys
 from extraction_pipeline.config import Settings
 from extraction_pipeline.providers import (
-    API_MAX_TOKENS, GIGACHAT_CA_BUNDLE, AnthropicClient, CallRejected, GigaChatClient, OpenAIClient,
+    API_MAX_TOKENS, AnthropicClient, CallRejected, OpenAIClient,
     ProviderConfigError, ProviderUnavailable, make_client,
 )
 from extraction_pipeline.retry import call_with_retry
@@ -168,69 +167,6 @@ def test_a_bad_openai_key_is_a_configuration_error():
         OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, {}, "30m")
 
 
-# ---------------- GigaChat ----------------
-
-class FakeGigaChat:
-    def __init__(self, response=None, raises=None):
-        self.response, self.raises, self.calls = response, raises, []
-
-    def chat(self, payload):
-        self.calls.append(payload)
-        if self.raises:
-            raise self.raises
-        return self.response
-
-
-def _giga_reply(content='{"x": "ok"}', finish_reason="stop"):
-    message = SimpleNamespace(content=content)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish_reason)])
-
-
-def _giga_error(cls, status: int, url: str = "https://api.giga.chat/v1/chat/completions"):
-    return cls(url, status, b"", httpx.Headers())
-
-
-def test_gigachat_request_is_one_the_sdk_accepts():
-    from gigachat.models import Chat
-    fake = FakeGigaChat(_giga_reply())
-    out = GigaChatClient("k", sdk_client=fake).generate("GigaChat-2-Max", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
-    assert out == '{"x": "ok"}'
-    sent = fake.calls[0]
-    assert sent["response_format"] == {"type": "json_schema", "schema": SCHEMA, "strict": False}
-    assert "temperature" not in sent and sent["max_tokens"] == API_MAX_TOKENS
-    Chat.model_validate(sent)  # the SDK's own request model
-
-
-@pytest.mark.parametrize("finish_reason, reason", [("blacklist", "declined"), ("length", "cut off")])
-def test_an_unusable_gigachat_response_is_rejected(finish_reason, reason):
-    fake = FakeGigaChat(_giga_reply(finish_reason=finish_reason))
-    with pytest.raises(CallRejected, match=reason):
-        GigaChatClient("k", sdk_client=fake).generate("GigaChat-2", "p", SCHEMA, {}, "30m")
-
-
-@pytest.mark.parametrize("status", [401, 402, 403, 404])
-def test_gigachat_key_quota_or_model_problems_stop_the_run(status):
-    from gigachat import exceptions as gx
-    cls = {401: gx.AuthenticationError, 402: gx.ResponseError, 403: gx.ForbiddenError, 404: gx.NotFoundError}[status]
-    fake = FakeGigaChat(raises=_giga_error(cls, status))
-    with pytest.raises(ProviderConfigError):
-        GigaChatClient("k", sdk_client=fake).generate("GigaChat-2", "p", SCHEMA, {}, "30m")
-
-
-def test_a_malformed_gigachat_key_stops_the_run():
-    # Observed live: Sber's OAuth server answers a garbled key with a 400.
-    from gigachat import exceptions as gx
-    error = _giga_error(gx.BadRequestError, 400, url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth")
-    with pytest.raises(ProviderConfigError, match="sign in"):
-        GigaChatClient("k", sdk_client=FakeGigaChat(raises=error)).generate("GigaChat-2", "p", SCHEMA, {}, "30m")
-
-
-def test_the_bundled_russian_ca_loads():
-    import ssl
-    ctx = ssl.create_default_context(cafile=str(GIGACHAT_CA_BUNDLE))
-    assert any("Russian Trusted" in str(c.get("subject")) for c in ctx.get_ca_certs())
-
-
 # ---------------- retry: a rejected call is not paid for three times ----------------
 
 class _Rejecting:
@@ -267,11 +203,9 @@ def test_make_client_routes_by_provider(no_keys, monkeypatch):
     from extraction_pipeline.ollama_client import RealOllamaClient
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-oa")
-    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "giga")
     assert isinstance(make_client(_settings("ollama")), RealOllamaClient)
     assert isinstance(make_client(_settings("anthropic")), AnthropicClient)
     assert isinstance(make_client(_settings("openai")), OpenAIClient)
-    assert isinstance(make_client(_settings("gigachat")), GigaChatClient)
 
 
 def test_make_client_without_a_key_says_where_to_add_one(no_keys):
@@ -314,9 +248,9 @@ def test_saving_the_same_name_twice_replaces_that_key(no_keys):
 
 def test_each_provider_keeps_its_own_keys(no_keys):
     api_keys.save_key("anthropic", "personal", "sk-ant")
-    api_keys.save_key("gigachat", "personal", "giga")
+    api_keys.save_key("openai", "personal", "sk-oa")
     assert api_keys.key_for("anthropic") == "sk-ant"
-    assert api_keys.key_for("gigachat") == "giga"
+    assert api_keys.key_for("openai") == "sk-oa"
 
 
 def test_an_env_var_outranks_every_saved_key(no_keys, monkeypatch):

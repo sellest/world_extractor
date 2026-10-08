@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+import pytest
+import tomlkit
+
 from extraction_pipeline.control import mcp_setup as ms
 
 
@@ -125,3 +128,72 @@ def test_install_creates_a_new_config_with_no_backup_when_none_existed(tmp_path)
 
     assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["world"] == entry
     assert not (tmp_path / "config.json.bak").exists()
+
+
+def test_chatgpt_config_path_uses_codex_home_when_set(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert ms.default_config_path("chatgpt") == tmp_path / "config.toml"
+
+
+def test_chatgpt_config_path_defaults_to_home(monkeypatch):
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    assert ms.default_config_path("chatgpt") == Path.home() / ".codex" / "config.toml"
+
+
+def test_chatgpt_install_preserves_settings_comments_and_other_servers(tmp_path):
+    path = tmp_path / "config.toml"
+    original = ('# My settings\nmodel = "my-model" # keep this\n\n'
+                '[mcp_servers.other]\ncommand = "other-command"\n\n'
+                '[projects."D:/my project"]\ntrust_level = "trusted"\n')
+    path.write_text(original, encoding="utf-8")
+    entry = ms.build_world_server_entry(None, python_exe=tmp_path / "python.exe", repo_root=tmp_path)
+    ms.install(path, entry, "chatgpt")
+    text = path.read_text(encoding="utf-8")
+    parsed = tomlkit.parse(text)
+    assert '# My settings' in text and '# keep this' in text
+    assert parsed["model"] == "my-model"
+    assert parsed["mcp_servers"]["other"]["command"] == "other-command"
+    assert parsed["projects"]["D:/my project"]["trust_level"] == "trusted"
+    assert parsed["mcp_servers"]["world"] == entry
+    assert path.with_name("config.toml.bak").read_text(encoding="utf-8") == original
+    assert ms.describe_status(path, entry, "chatgpt") == {
+        "config_exists": True, "other_servers": ["other"], "world_present": True, "up_to_date": True,
+    }
+
+
+def test_chatgpt_install_updates_the_existing_world_once(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[mcp_servers.world]\nurl = "https://old.example/mcp"\n\n'
+                    '[mcp_servers.world.http_headers]\nOld = "old"\n', encoding="utf-8")
+    entry = {"command": "python", "args": ["-m", "world_index.mcp_server"], "env": {"PYTHONPATH": "D:\\repo"}}
+    assert not ms.describe_status(path, entry, "chatgpt")["up_to_date"]
+    ms.install(path, entry, "chatgpt")
+    ms.install(path, entry, "chatgpt")
+    parsed = tomlkit.parse(path.read_text(encoding="utf-8"))
+    assert parsed["mcp_servers"]["world"] == entry
+    assert "url" not in parsed["mcp_servers"]["world"]
+
+
+def test_chatgpt_install_creates_parent_and_valid_toml(tmp_path):
+    path = tmp_path / "new" / "config.toml"
+    entry = {"command": "python", "args": ["-m", "world_index.mcp_server"]}
+    ms.install(path, entry, "chatgpt")
+    assert tomlkit.parse(path.read_text(encoding="utf-8"))["mcp_servers"]["world"] == entry
+    assert not path.with_name("config.toml.bak").exists()
+
+
+def test_invalid_chatgpt_config_is_not_overwritten(tmp_path):
+    path = tmp_path / "config.toml"
+    original = 'model = "unterminated'
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(Exception):
+        ms.install(path, {"command": "python"}, "chatgpt")
+    assert path.read_text(encoding="utf-8") == original
+    assert not path.with_name("config.toml.bak").exists()
+
+
+def test_chatgpt_preview_matches_installed_shape():
+    entry = {"command": "python", "args": ["-m", "world_index.mcp_server"], "env": {"PYTHONPATH": "/repo"}}
+    language, text = ms.preview(entry, "chatgpt")
+    assert language == "toml"
+    assert tomlkit.parse(text)["mcp_servers"]["world"] == entry

@@ -15,6 +15,8 @@ rather than trusted.
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -23,11 +25,66 @@ from pathlib import Path
 from .cache import atomic_write_json
 from .config import load_settings
 from .list_names import collect_names
-from .providers import make_client
+from . import api_keys
+from .providers import ProviderConfigError, make_client
 from .prompt_loader import load_prompt
 from .retry import call_with_retry
 from .runner import _model_options
 from .schemas.name_groups import NameGroupingResult
+
+
+FRONTIER_GROUPING_MODELS = {"openai": "gpt-6-sol", "anthropic": "claude-opus-5"}
+
+
+def grouping_provider(settings) -> str | None:
+    """Use the extraction provider, or an available API key for local users."""
+    if settings.provider in FRONTIER_GROUPING_MODELS:
+        return settings.provider
+    return next((p for p in ("anthropic", "openai") if api_keys.key_for(p)), None)
+
+
+def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
+    """Reuse complete groups; otherwise group with Sol/Opus and save atomically.
+
+    Never replace a previous result until the API call and validation succeed.
+    Keep the previous report alongside the replacement for review/recovery.
+    """
+    provider = grouping_provider(settings)
+    if provider is None:
+        raise ProviderConfigError("Add a Claude or OpenAI API key in System → Setup, or use the manual hand-off.")
+    names = sorted(collect_names(root))
+    version, _ = load_prompt(settings.prompts_dir / "name_grouping.md")
+    previous = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
+    if previous is not None:
+        claimed = [n for g in previous["groups"] for n in g["names"]]
+        if (set(names) <= set(claimed) and len(claimed) == len(set(claimed))
+                and previous.get("prompt_version", version) == version):
+            return {**previous, "reused": True}
+
+    # Each name may need its own JSON group, plus room for model reasoning.
+    # These API limits belong to the grouping model, not Ollama's num_ctx.
+    output_budget = max(24000, math.ceil(sum(len(n) for n in names) / settings.chars_per_token_estimate * 2)
+                        + 20 * len(names) + 8192)
+    if output_budget > 128000:
+        raise ValueError("The name list is too large for one grouping response; use the manual hand-off.")
+    grouping_settings = settings.model_copy(update={
+        "provider": provider, "model": FRONTIER_GROUPING_MODELS[provider],
+        "num_ctx": 1000000, "num_predict": output_budget,
+    })
+    if names:
+        client = make_client(grouping_settings, timeout=1800.0)
+        report = group_names(names, grouping_settings, client)
+    else:
+        report = {
+            "model": grouping_settings.model, "prompt_version": version,
+            "input_name_count": 0, "groups": [],
+            "issues": {"missing_from_model_output": [], "invented_by_model": [], "duplicated_across_groups": []},
+        }
+    report["provider"] = provider
+    if previous is not None:
+        atomic_write_json(out.with_name(f"{out.stem}.previous.json"), previous)
+    atomic_write_json(out, report)
+    return {**report, "reused": False}
 
 
 def validate_groups(names: list[str], result: NameGroupingResult) -> tuple[list[str], list[str], list[str]]:

@@ -250,7 +250,7 @@ def test_a_local_model_defaults_to_one_note_at_a_time():
     # The whole point: an API provider gets parallelism, Ollama does not.
     assert ms.DEFAULT_CONCURRENCY["ollama"] == 1
     assert {p: n for p, n in ms.DEFAULT_CONCURRENCY.items() if p != "ollama"} == {
-        "anthropic": 8, "openai": 8, "gigachat": 8,
+        "anthropic": 8, "openai": 8,
     }
 
 

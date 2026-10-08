@@ -6,15 +6,15 @@ requests>=2.32
 # pdf sourcebook conversion (optional — only needed for pdf_convert)
 pymupdf>=1.24
 
-# frontier model providers (optional — only needed to extract with Claude, ChatGPT or GigaChat)
+# frontier model providers (optional — only needed to extract with Claude or ChatGPT)
 anthropic>=1.2
 openai>=3.6
-gigachat>=0.2.3
 
 # extraction_pipeline control dashboard
 nicegui>=2.0
+tomlkit>=0.13
 
-# world_index MCP server (optional — Claude desktop app integration)
+# world_index MCP server (Claude Desktop and ChatGPT desktop / Codex integration)
 mcp>=1.2,<2
 
 # tests

@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 
 import pytest
+from unittest.mock import Mock
 
+from extraction_pipeline import group_names as gn
 from extraction_pipeline.config import Settings
 from extraction_pipeline.group_names import group_names
 from extraction_pipeline.ollama_client import FakeOllamaClient
@@ -114,3 +116,69 @@ def test_group_names_raises_after_exhausting_retries_on_bad_structure(tmp_path):
         assert False, "expected RuntimeError"
     except RuntimeError:
         pass
+
+
+@pytest.mark.parametrize("provider, model", [("openai", "gpt-6-sol"), ("anthropic", "claude-opus-5")])
+def test_frontier_grouping_uses_dedicated_model_and_api_context(tmp_path, monkeypatch, provider, model):
+    settings = make_settings(tmp_path).model_copy(update={"provider": provider, "model": "cheap-extraction-model", "num_ctx": 100})
+    client = FakeOllamaClient([json.dumps({"groups": [{"names": ["Vex", "Baron Vex"], "confidence": "high"}]})])
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(gn, "make_client", factory)
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    out = tmp_path / "name_groups.json"
+    report = gn.ensure_frontier_groups(tmp_path, out, settings)
+    chosen = factory.call_args.args[0]
+    assert chosen.provider == provider and chosen.model == model
+    assert chosen.num_ctx == 1000000 and chosen.num_predict >= 24000
+    assert settings.model == "cheap-extraction-model" and settings.num_ctx == 100
+    assert json.loads(out.read_text(encoding="utf-8"))["model"] == model
+    assert report["input_name_count"] == 2 and not report["reused"]
+
+
+def test_frontier_grouping_reuses_existing_manual_groups_without_a_call(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": []})
+    factory = Mock(side_effect=AssertionError("must not call the API"))
+    monkeypatch.setattr(gn, "make_client", factory)
+    out = tmp_path / "name_groups.json"
+    previous = {"groups": [{"names": ["Vex"], "confidence": "high"}], "model": "manual"}
+    out.write_text(json.dumps(previous), encoding="utf-8")
+    assert gn.ensure_frontier_groups(tmp_path, out, settings)["reused"]
+    assert json.loads(out.read_text(encoding="utf-8")) == previous
+
+
+def test_new_names_regenerate_groups_and_keep_the_previous_report(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    response = json.dumps({"groups": [{"names": ["Vex", "Baron Vex"], "confidence": "high"}]})
+    monkeypatch.setattr(gn, "make_client", lambda *_a, **_kw: FakeOllamaClient([response]))
+    out = tmp_path / "name_groups.json"
+    previous = {"groups": [{"names": ["Vex"], "confidence": "high"}]}
+    out.write_text(json.dumps(previous), encoding="utf-8")
+    assert not gn.ensure_frontier_groups(tmp_path, out, settings)["reused"]
+    assert json.loads(out.with_name("name_groups.previous.json").read_text(encoding="utf-8")) == previous
+    assert json.loads(out.read_text(encoding="utf-8"))["groups"][0]["names"] == ["Vex", "Baron Vex"]
+
+
+def test_failed_grouping_leaves_the_previous_report_untouched(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path).model_copy(update={"provider": "anthropic"})
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    monkeypatch.setattr(gn, "make_client", Mock(side_effect=RuntimeError("provider unavailable")))
+    out = tmp_path / "name_groups.json"
+    out.write_text('{"groups": []}', encoding="utf-8")
+    original = out.read_bytes()
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        gn.ensure_frontier_groups(tmp_path, out, settings)
+    assert out.read_bytes() == original
+    assert not out.with_name("name_groups.previous.json").exists()
+
+
+def test_empty_name_list_saves_empty_groups_without_an_api_call(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {})
+    factory = Mock(side_effect=AssertionError("must not call the API"))
+    monkeypatch.setattr(gn, "make_client", factory)
+    out = tmp_path / "name_groups.json"
+    report = gn.ensure_frontier_groups(tmp_path, out, settings)
+    assert report["groups"] == [] and report["input_name_count"] == 0
+    assert out.is_file()

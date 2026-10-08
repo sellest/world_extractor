@@ -5,6 +5,7 @@ __pycache__/
 
 # Develpopment and build artifacts
 asssignments/
+artifacts/
 
 # Test, coverage, and packaging output
 .pytest_cache/
