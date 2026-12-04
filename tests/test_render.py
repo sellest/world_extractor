@@ -302,8 +302,7 @@ def test_render_list_empty_is_no_matches():
     assert r.render_list({"results": [], "truncated": False}) == "no matches"
 
 
-def test_render_threads_and_timeline_and_where_and_unexecuted_empty():
-    assert r.render_threads({"results": [], "truncated": False}) == "no matches"
+def test_render_timeline_and_where_and_unexecuted_empty():
     assert r.render_timeline({"found": True, "ambiguous": False, "results": [], "truncated": False}) == "no matches"
     assert r.render_where({"found": True, "ambiguous": False, "notes": [], "truncated": False}, "X") == "no matches"
     assert r.render_unexecuted({"found": True, "ambiguous": False, "results": [], "truncated": False}) == "no matches"
@@ -356,9 +355,9 @@ def test_unplaced_timeline_events_show_a_marker_and_a_key():
 
 # ---------------- paging: the footer has to be actionable ----------------
 
-def _threads_result(count: int, offset: int = 0, limit: int = 500) -> dict:
-    rows = [{"canonical_name": f"Нить номер {i} — довольно длинное название сюжетной линии",
-             "status": "open", "note_path": f"chapters/01. X/{i}.md", "layer": "canon"}
+def _list_result(count: int, offset: int = 0, limit: int = 500) -> dict:
+    rows = [{"canonical_name": f"Событие номер {i} — довольно длинное название того, что случилось",
+             "kind": "event", "id": i, "fact_count": 1}
             for i in range(count)]
     page = rows[offset:offset + limit]
     return {"results": page, "truncated": len(rows) > offset + limit, "total": len(rows), "offset": offset}
@@ -368,16 +367,16 @@ def test_a_page_cut_by_the_token_budget_points_at_the_rows_it_actually_showed():
     # The bug this covers: the budget ends the page long before `limit`,
     # so a footer counting the limit would tell the reader to skip past
     # results they never saw.
-    out = r.render_threads(_threads_result(1581))
+    out = r.render_list(_list_result(1581))
     shown = out.count("\n- ")
     assert shown < 1581  # the budget, not the limit, ended this page
     assert out.endswith(f"… showing 1-{shown} of 1581 — next page: offset {shown}")
 
 
 def test_the_next_page_starts_where_the_previous_one_stopped():
-    first = r.render_threads(_threads_result(1581))
+    first = r.render_list(_list_result(1581))
     shown = first.count("\n- ")
-    second = r.render_threads(_threads_result(1581, offset=shown))
+    second = r.render_list(_list_result(1581, offset=shown))
     assert second.splitlines()[-1].startswith(f"… showing {shown + 1}-")
     # no row appears on both pages
     assert not ({l for l in first.splitlines() if l.startswith("- ")}
@@ -385,7 +384,7 @@ def test_the_next_page_starts_where_the_previous_one_stopped():
 
 
 def test_the_last_page_advertises_no_next_one():
-    out = r.render_threads(_threads_result(3, offset=2))
+    out = r.render_list(_list_result(3, offset=2))
     assert "next page" not in out  # nothing follows it, so nothing to point at
 
 

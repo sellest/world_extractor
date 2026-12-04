@@ -28,9 +28,9 @@ def db_path(tmp_path: Path) -> Path:
     ])
     _write(d / "locations.json", [])
     _write(d / "events.json", [])
-    _write(d / "threads.json", [
-        {"description": "Who is the Stranger?", "kind": "mystery", "raised_by": "Mira", "involves": [],
-         "status": "open", "quote": _quote("No one knows where he came from", "chapters/01.md")},
+    _write(d / "factions.json", [
+        {"name": "The Strangers", "aliases": [], "source_names": ["The Strangers"], "kind": "criminal",
+         "facts": [_quote("No one knows where they came from", "chapters/01.md")]},
     ])
     _write(d / "relationships.json", [
         {"from": "Baron Vex", "to": "Mira", "nature": "acquainted",
@@ -67,11 +67,6 @@ def test_facts_quiet_flag_is_passed_through(db_path):
     assert "Baron Vex" in text
 
 
-def test_threads_with_no_optional_fields(db_path):
-    text = qd.run_query_command(db_path, "threads", {})
-    assert "Stranger" in text
-
-
 def test_unexecuted_with_no_entity_filter(db_path):
     # just confirms the whole call chain runs without error for a command
     # with no required fields
@@ -105,14 +100,14 @@ def test_list_command_returns_every_entity(db_path):
 
 
 def test_list_command_filters_by_kind(db_path):
-    text = qd.run_query_command(db_path, "list", {"kind": "thread"})
+    text = qd.run_query_command(db_path, "list", {"kind": "faction"})
     assert "Stranger" in text
     assert "Baron Vex" not in text
 
 
 def test_command_fields_cover_every_command():
     assert set(qd.COMMAND_FIELDS) == {
-        "who", "facts", "search", "related", "threads", "timeline", "where", "unexecuted", "list",
+        "who", "facts", "search", "related", "timeline", "where", "unexecuted", "list",
     }
 
 

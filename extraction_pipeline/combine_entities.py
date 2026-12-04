@@ -7,7 +7,7 @@ does. This is the explicit, human-reviewable cross-note/cross-name-spelling
 step that merge.py deliberately does NOT do on its own (merge.py only
 combines exact-match names within a single note).
 
-Occurrence types and relationships (events, threads, relationships) have no
+Occurrence types and relationships (events, relationships) have no
 cross-note identity to resolve, so they're just flattened: every note's
 merged entities concatenated into one list, no grouping or deduplication
 needed since each entity's own facts already carry the note/chunk they

@@ -22,7 +22,6 @@ COMMAND_FIELDS: dict[str, dict[str, list[str]]] = {
     "facts": {"fields": ["name", "id", "layer", "since", "kind", "limit", "offset", "quiet", "positions"], "required": []},
     "search": {"fields": ["text", "kind", "layer", "limit", "offset", "quiet"], "required": ["text"]},
     "related": {"fields": ["name", "id", "depth", "layer", "kind", "limit", "offset"], "required": []},
-    "threads": {"fields": ["status", "stale_since", "limit", "offset", "unverified"], "required": []},
     "timeline": {"fields": ["from_", "to", "entity", "entity_id", "layer", "kind", "limit", "offset", "positions"], "required": []},
     "where": {"fields": ["name", "id", "layer", "kind", "limit", "offset"], "required": []},
     "unexecuted": {"fields": ["entity", "entity_id", "limit", "offset"], "required": []},
@@ -58,10 +57,6 @@ COMMAND_HELP: dict[str, dict[str, str]] = {
     "related": {
         "description": "Relationship edges out of an entity, depth 1 or 2. Locations have none. Id works instead of Name.",
         "example": 'Name "Юкка Сарасти", Depth 1 — who/what is directly connected to him.',
-    },
-    "threads": {
-        "description": "Open questions, mysteries, and plot threads — not scoped to one entity.",
-        "example": 'Status "open" — every thread not yet resolved.',
     },
     "timeline": {
         "description": (
@@ -111,10 +106,6 @@ def _dispatch(command: str, conn: sqlite3.Connection, values: dict) -> tuple[obj
     if command == "related":
         result = q.related(conn, name, id=entity_id, depth=values.get("depth") or 1, limit=limit, layer=layer, kind=kind, offset=offset)
         return result, render.render_related(result, name)
-    if command == "threads":
-        result = q.threads(conn, status=values.get("status") or None, stale_since=values.get("stale_since") or None,
-                           limit=limit, offset=offset, include_unverified=bool(values.get("unverified")))
-        return result, render.render_threads(result)
     if command == "timeline":
         entity = values.get("entity") or None
         result = q.timeline(conn, from_=values.get("from_") or None, to=values.get("to") or None, entity=entity,

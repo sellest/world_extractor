@@ -369,7 +369,7 @@ def _load_occurrences(
     conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, layers: Layers,
     entity_type: EntityType, indexes: dict[str, AliasIndex],
 ) -> int:
-    """events/threads and any other `named: false` type: every record is its
+    """events and any other `named: false` type: every record is its
     own entity, never merged across notes, called by its one-line title."""
     count = 0
     for record in _load_schema_file(result_dir, entity_type.name):

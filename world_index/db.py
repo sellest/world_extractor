@@ -74,7 +74,7 @@ CREATE INDEX idx_relations_to ON relations(to_entity_id);
 
 -- note_path nullable: a character/location's conflicting scalar (role,
 -- type, ...) is a merge-time value spanning multiple notes with no single
--- note of origin left to attribute it to. An event/thread instance (never
+-- note of origin left to attribute it to. An event instance (never
 -- merged across notes — see merge.py) DOES have one, and gets it here.
 CREATE TABLE observations (
     entity_id INTEGER NOT NULL REFERENCES entities(id),

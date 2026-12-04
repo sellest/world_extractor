@@ -7,13 +7,13 @@ every time.
 Merge rules:
 - Entities are combined by EXACT `name` match, for schemas whose entities
   carry a `name` field (characters, locations). Schemas without one
-  (events, threads, relationships) have no merge key, so their entities
+  (events, relationships) have no merge key, so their entities
   are just concatenated across chunks in chunk order.
 - Within a merged entity, `facts` from every contributing chunk are
   concatenated and then deduplicated on an EXACT quote-string match (the
   first occurrence, in chunk order, wins); every surviving fact is tagged
   with the note and chunk it came from. The top-level `quote` field
-  (events/threads/relationships) is tagged the same way.
+  (events/relationships) is tagged the same way.
 - Every other field is combined the same way wherever it appears (entity
   level or envelope level): a list is unioned (deduplicated, order
   preserved); a scalar is kept as-is when every chunk agrees, or turned

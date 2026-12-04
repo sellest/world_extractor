@@ -171,7 +171,7 @@ def select_world(name: str) -> str:
 @mcp.tool()
 def list_entities(world: str | None = None, kind: str | None = None, layer: str | None = None,
                    limit: int = 100, offset: int = 0, inferred: bool = False) -> str:
-    """Enumerates entities — every character, location, event or thread (or
+    """Enumerates entities — every character, location, faction or event (or
     everything, unfiltered by kind) — for browsing what exists instead of
     already knowing a name to look up. Each line shows [id N] and a fact
     count; pass that id to who/facts/related/where to resolve it directly,
@@ -189,11 +189,11 @@ def list_entities(world: str | None = None, kind: str | None = None, layer: str 
 @mcp.tool()
 def who(name: str | None = None, id: int | None = None, world: str | None = None,
         layer: str | None = None, kind: str | None = None, as_json: bool = False) -> str:
-    """Identity card for a character/location/event/thread: observations, fact
+    """Identity card for a character/location/faction/event: observations, fact
     count, last appearance. If the name is ambiguous the candidate list comes
     back instead — re-call with id (from that list) to pick one directly, or
     with layer ('canon' = what's true in the world, 'account' = what someone recorded or believes, e.g. player journals)
-    and/or kind ('character'/'location'/'event'/'thread') to narrow it.
+    and/or kind ('character'/'location'/'faction'/'event') to narrow it.
     Identical observations in one layer are collapsed in Markdown. Pass
     as_json=true for the complete original observation list."""
     error = _bad_enum(layer, kind, world)
@@ -259,26 +259,6 @@ def related(name: str | None = None, id: int | None = None, world: str | None = 
     Locations carry no edges. id works instead of name, same as who."""
     return _bad_enum(layer, kind, world) or render.render_related(
         q.related(_connect(world), name, id=id, depth=depth, layer=layer, kind=kind, limit=limit, offset=offset), name
-    )
-
-
-@mcp.tool()
-def threads(world: str | None = None, status: str | None = None, stale_since: str | None = None,
-            limit: int = 20, offset: int = 0, unverified: bool = False) -> str:
-    """Open questions / mysteries / plot threads. 'status' filters (e.g. 'open',
-    'resolved'); 'stale_since' is an episode_order cutoff.
-
-    A thread whose quote could not be found verbatim in the note it cites is
-    left out by default: the quote is the only evidence a thread has. Pass
-    unverified=true to include them — they come back marked [unverified],
-    meaning the wording is the extractor's, not the notes'.
-
-    Output is capped, so a page usually ends short of 'limit' — raising it
-    changes nothing. The footer reports the window shown and the 'offset' to
-    pass for the next page."""
-    return render.render_threads(
-        q.threads(_connect(world), status=status, stale_since=stale_since, limit=limit, offset=offset,
-                  include_unverified=unverified)
     )
 
 

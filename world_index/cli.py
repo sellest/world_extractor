@@ -78,13 +78,6 @@ def cmd_related(conn: sqlite3.Connection, args) -> int:
     return 0
 
 
-def cmd_threads(conn: sqlite3.Connection, args) -> int:
-    result = q.threads(conn, status=args.status, stale_since=args.stale_since, limit=args.limit,
-                       offset=args.offset, include_unverified=args.unverified)
-    print(render.render_threads(result))
-    return 0
-
-
 def cmd_timeline(conn: sqlite3.Connection, args) -> int:
     result = q.timeline(conn, from_=args.from_, to=args.to, entity=args.entity, entity_id=args.entity_id, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset)
     print(render.render_timeline(result, args.entity, positions=args.positions))
@@ -202,9 +195,6 @@ def main() -> None:
     p = sub.add_parser("facts", parents=[common_sub]); p.add_argument("name", nargs="?"); p.add_argument("--id", type=int); p.add_argument("--layer"); p.add_argument("--since"); p.add_argument("--kind")
     p = sub.add_parser("search", parents=[common_sub]); p.add_argument("text"); p.add_argument("--kind"); p.add_argument("--layer"); p.add_argument("--inferred", action="store_true", help="also show entities nothing was extracted about (referenced only by a relationship)")
     p = sub.add_parser("related", parents=[common_sub]); p.add_argument("name", nargs="?"); p.add_argument("--id", type=int); p.add_argument("--depth", type=int, default=1); p.add_argument("--layer"); p.add_argument("--kind")
-    p = sub.add_parser("threads", parents=[common_sub]); p.add_argument("--status"); p.add_argument("--stale-since", dest="stale_since")
-    p.add_argument("--unverified", action="store_true",
-                   help="also list threads whose quote isn't in the note it cites (hidden by default)")
     p = sub.add_parser("timeline", parents=[common_sub]); p.add_argument("--from", dest="from_"); p.add_argument("--to"); p.add_argument("--entity"); p.add_argument("--entity-id", dest="entity_id", type=int); p.add_argument("--layer"); p.add_argument("--kind")
     p = sub.add_parser("where", parents=[common_sub]); p.add_argument("name", nargs="?"); p.add_argument("--id", type=int); p.add_argument("--layer"); p.add_argument("--kind")
     p = sub.add_parser("unexecuted", parents=[common_sub]); p.add_argument("--entity"); p.add_argument("--entity-id", dest="entity_id", type=int)
@@ -251,7 +241,7 @@ def main() -> None:
         sys.exit(1)
     handlers = {
         "who": cmd_who, "facts": cmd_facts, "search": cmd_search, "related": cmd_related,
-        "threads": cmd_threads, "timeline": cmd_timeline, "where": cmd_where, "unexecuted": cmd_unexecuted,
+        "timeline": cmd_timeline, "where": cmd_where, "unexecuted": cmd_unexecuted,
         "list": cmd_list, "neighbors": cmd_neighbors,
         "note-context": cmd_note_context, "read-note": cmd_read_note,
     }
@@ -262,8 +252,6 @@ def main() -> None:
             "facts": lambda: q.facts_for(conn, args.name, id=args.id, layer=args.layer, limit=args.limit, since=args.since, kind=args.kind, offset=args.offset),
             "search": lambda: q.search(conn, args.text, kind=args.kind, layer=args.layer, limit=args.limit, offset=args.offset, include_inferred=getattr(args, "inferred", False)),
             "related": lambda: q.related(conn, args.name, id=args.id, depth=args.depth, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset),
-            "threads": lambda: q.threads(conn, status=args.status, stale_since=args.stale_since, limit=args.limit,
-                                         offset=args.offset, include_unverified=args.unverified),
             "timeline": lambda: q.timeline(conn, from_=args.from_, to=args.to, entity=args.entity, entity_id=args.entity_id, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset),
             "where": lambda: q.where(conn, args.name, id=args.id, limit=args.limit, layer=args.layer, kind=args.kind, offset=args.offset),
             "unexecuted": lambda: q.unexecuted(conn, entity=args.entity, entity_id=args.entity_id, limit=args.limit, offset=args.offset),

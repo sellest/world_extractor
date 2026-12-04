@@ -25,7 +25,7 @@ def db_path(tmp_path: Path) -> Path:
         {"name": "Каладвен", "aliases": [], "source_names": ["Каладвен"], "role": "капитан",
          "facts": [_quote("Капитан отряда", "chapters/01. Совет/01. Собрание.md")]},
     ])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
 
     out = tmp_path / "world.db"
@@ -166,7 +166,6 @@ def test_timeline_entity_id_flag_filters_to_events_the_character_was_in(monkeypa
          "time_marker": None, "anchor": None, "absolute_date": None,
          "facts": [], "quote": _quote("Стены пали", "chapters/01. X/01. Y.md")},
     ])
-    _write(d / "threads.json", [])
     _write(d / "relationships.json", [])
     out_db = tmp_path / "events.db"
     conn = sqlite3.connect(out_db)
@@ -192,7 +191,7 @@ def test_where_respects_limit_and_flags_truncation(monkeypatch, capsys, tmp_path
         "facts": [_quote(f"факт {i}", f"chapters/01. X/{i:02d}. Y.md") for i in range(10)],
     }
     _write(d / "characters.json", [entity])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     out = tmp_path / "big.db"
     conn = sqlite3.connect(out)
@@ -235,7 +234,7 @@ def test_the_layer_flag_picks_which_side_of_a_shared_entity_to_show(monkeypatch,
          "facts": [_quote("Игрокская запись", "full_document.md")]},
     ])
     for base in (m, p):
-        for schema in ["locations", "events", "threads", "relationships"]:
+        for schema in ["locations", "events", "relationships"]:
             _write(base / f"{schema}.json", [])
     out_db = tmp_path / "twosource.db"
     conn = sqlite3.connect(out_db)
@@ -264,7 +263,7 @@ def test_kind_flag_disambiguates_character_from_location(monkeypatch, capsys, tm
         {"name": "Тень", "aliases": [], "source_names": ["Тень"], "type": "district",
          "parent_location": None, "facts": [_quote("В районе темно", "chapters/01. X/01. Y.md")]},
     ])
-    for schema in ["events", "threads", "relationships"]:
+    for schema in ["events", "relationships"]:
         _write(d / f"{schema}.json", [])
     out_db = tmp_path / "collide.db"
     conn = sqlite3.connect(out_db)
@@ -287,7 +286,7 @@ def test_who_caps_observations_per_field_and_keeps_the_trailer(monkeypatch, caps
          "role": [f"роль номер {i}" for i in range(200)],
          "facts": [_quote("Единственный факт", "chapters/01. X/01. Y.md")]},
     ])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     out_db = tmp_path / "verbose.db"
     conn = sqlite3.connect(out_db)

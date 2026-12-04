@@ -46,9 +46,9 @@ def test_names_that_only_a_reference_mentions_are_collected(tmp_path: Path):
     (tmp_path / "events" / "a.json").write_text(json.dumps({"entities": [
         {"summary": "Совет собрался", "participants": ["Неронвейном", "Барука Айронхайда"]},
     ]}, ensure_ascii=False), encoding="utf-8")
-    (tmp_path / "threads").mkdir()
-    (tmp_path / "threads" / "b.json").write_text(json.dumps({"entities": [
-        {"description": "Кто предал совет?", "raised_by": "Каладвен", "involves": ["Неронвейном"]},
+    (tmp_path / "factions").mkdir()
+    (tmp_path / "factions" / "b.json").write_text(json.dumps({"entities": [
+        {"name": "Совет", "leader": "Каладвен", "members": ["Неронвейном"]},
     ]}, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "relationships").mkdir()
     (tmp_path / "relationships" / "c.json").write_text(json.dumps({"entities": [

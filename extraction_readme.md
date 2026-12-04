@@ -45,9 +45,8 @@ Under your chosen output folder:
 - `world.db`: the finished SQLite database.
 - `backup/`: up to three previous database versions.
 
-Schemas are characters, locations, items, factions, events, threads, and
-relationships. The World workflow uses all except threads; Advanced and the
-CLI can extract threads too. Relationships depend on characters and run last.
+Schemas are characters, locations, items, factions, events, and
+relationships. Relationships depend on characters and run last.
 
 ## 1. Extract notes
 
@@ -81,7 +80,7 @@ Model output can vary between identical calls.
 ## Entity types
 
 What each pass looks for is listed in `extraction_pipeline/entity_types.yaml`:
-characters, locations, items, factions, events and threads, plus the fixed
+characters, locations, items, factions and events, plus the fixed
 `relationships` pass whenever characters are on the list. A world can use its
 own list instead: copy that file into the world's output folder (next to
 `world.db`) and edit it. Add a type with a `describe` line and its fields and a
