@@ -87,3 +87,20 @@ def current_chunk_paths(process_root: Path, schema: str, manifest: dict) -> dict
         if paths:
             groups[stem] = paths
     return groups
+
+
+def retain_notes(process_root: Path, notes: set[str]) -> int:
+    """Drop every other note from the plan, so it leaves the next build. Its
+    cache files stay, so choosing it again costs nothing. Returns how many
+    were dropped."""
+    manifest = load_manifest(process_root)
+    if manifest is None:
+        return 0
+    dropped = set()
+    for entries in manifest["schemas"].values():
+        for name in list(entries):
+            if name not in notes:
+                del entries[name]
+                dropped.add(name)
+    atomic_write_json(process_root / MANIFEST_NAME, manifest)
+    return len(dropped)

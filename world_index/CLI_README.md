@@ -373,7 +373,9 @@ it. The dashboard's "Update world" button runs `update` itself.
 | `worlds` | lists registered worlds, whether each is built, and how its last update ended |
 | `create NAME --notes DIR --out DIR [--source DIR=LAYER]` | registers a world (`--replace` to overwrite one) |
 | `edit NAME [--notes DIR] [--out DIR] [--no-move]` | points a world at other folders, keeping its extra sources. The results folder holds the extraction cache, so its contents move to the new `--out`; a new folder that already holds results is used as it is. `--no-move` leaves them behind (the next update pays to extract everything again) |
-| `update [--only FOLDER] [--layer L] [--schema T]` | extract → merge → group names → combine → build. **Calls paid models** |
+| `notes [--include PATH] [--exclude PATH] [--layer PATH=L] [--files]` | which notes the world reads, remembered in `notes_selection.json` next to its data; prints each folder with how many of its notes are chosen. By default every note is read except folders named in `exclude_dirs`, all as `canon`; `--layer journal=account` marks a folder's notes as a player journal |
+| `update [--schema T]` | extract the chosen notes (one run per layer) → merge → group names → combine → build. Notes left out leave the world, but their extraction stays cached, so choosing them again is free. **Calls paid models** |
+| `update --only FOLDER --layer L` | one extraction of these folders as this layer, ignoring the remembered choice; other notes keep what they had |
 | `update --estimate` | what `update` would extract, from file reads only — no model call |
 | `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after |
 | `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
@@ -393,9 +395,13 @@ Corrections are saved next to `world.db` and survive every rebuild; see
 `update` resumes where a failed or stopped run left off when the notes and
 options are unchanged (its checkpoint is `process/update_state.json`), and
 extraction never repeats a finished unit. Name grouping calls its model again
-whenever the set of names changes, which also happens when `--only` leaves out
-notes that changed since their last extraction: they drop out until extracted
-again.
+whenever the set of names changes — after `notes` changes the choice, and
+when `--only` leaves out notes that changed since their last extraction (they
+drop out until extracted again).
+
+A world extracted before `notes` existed keeps exactly what it had: until the
+choice is first changed, the chosen notes are those in its extraction plan,
+each with the layer it was extracted as.
 
 ## Exit codes & staleness
 
