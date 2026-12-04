@@ -453,13 +453,13 @@ def _db_path(world: str | None) -> tuple[sqlite3.Connection, Path]:
 def _entity_target(conn: sqlite3.Connection, name: str | None, id: int | None, kind: str | None) -> dict | str:
     """The correction target for one entity, or text saying why there isn't
     exactly one."""
-    candidates = q._resolve(conn, name, id, kind, None)
-    if not candidates:
-        return f"no entity {name or id!r}" + (f" of kind {kind!r}" if kind else "")
-    if len(candidates) > 1:
-        return render.render_who(q._ambiguous(conn, candidates), name) + \
+    try:
+        return corrections.resolve_entity(conn, name, id, kind)
+    except corrections.AmbiguousEntity as e:
+        return render.render_who(q._ambiguous(conn, e.candidates), name) + \
             "\n\nAmbiguous: call again with id (or kind) to pick one."
-    return corrections.entity_target(conn, candidates[0]["id"])
+    except ValueError as e:
+        return str(e)
 
 
 def _record(world: str | None, correction: dict) -> str:

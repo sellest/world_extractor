@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 import time
 import webbrowser
 from pathlib import Path
@@ -20,6 +22,7 @@ from typing import Awaitable, Callable
 from nicegui import Client, run, ui
 from nicegui import app as nicegui_app
 
+from world_index import update as world_update
 from world_index import worlds as world_registry
 from world_index import query_dispatch as qd
 from extraction_pipeline import alias_merge as am
@@ -37,8 +40,7 @@ from extraction_pipeline.control import mcp_setup as mcps
 from extraction_pipeline.control import model_setup as ms
 from extraction_pipeline.control import readiness
 from extraction_pipeline.control import prompt_store as pstore
-from extraction_pipeline.control.queue_manager import QueueManager
-from extraction_pipeline.control.world_pipeline import WorldPipeline, PipelineStopped, source_signature
+from extraction_pipeline.control.queue_manager import QueueManager, REPO_ROOT
 from extraction_pipeline.providers import PROVIDERS, ProviderConfigError, list_models, make_client
 from extraction_pipeline import entity_types
 
@@ -177,7 +179,12 @@ STATE_DIR = Path(__file__).resolve().parent / "_state"
 
 settings = load_settings(DEFAULT_CONFIG)
 qm = QueueManager(STATE_DIR)
-world_pipeline = WorldPipeline(STATE_DIR / "world_updates.json")
+# "Update world" runs `world_index.cli update` as a child process; these are
+# its extraction progress, stop request and output.
+WORLD_STATUS = STATE_DIR / "world_update_status.json"
+WORLD_STOP = STATE_DIR / "world_update.stop"
+WORLD_LOG = STATE_DIR / "world_update.log"
+_world_process: subprocess.Popen | None = None
 # The name list + prompt built by step 2, held between building the
 # hand-off and saving the model's answer back.
 _ar_handoff: dict | None = None
@@ -680,7 +687,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                 return
                             globs = [f"{f}/*" for f in folder_select.value] or ["*"]
                             schemas = schema_select.value or _ui_schemas(p)
-                            world_pipeline.invalidate(_world_key(p))
+                            world_update.invalidate(p)
                             qm.add_job(str(p.vault), str(p.root), globs, schemas,
                                        dry_run_estimate=do_dry_run.last_estimate, layer=layer_select.value)
                             do_dry_run.last_estimate = None
@@ -879,7 +886,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                 def ar_save():
                                     if _world_running:
                                         return
-                                    world_pipeline.invalidate(_world_key(p))
+                                    world_update.invalidate(p)
                                     try:
                                         result = ar.parse_pasted_result(ar_paste_input.value)
                                     except ValueError as e:
@@ -1366,12 +1373,8 @@ def _fn_paths() -> world_registry.WorldPaths | None:
     if not p.process.is_dir():
         ui.notify(f"{p.process} not found — run extraction first", type="warning")
         return None
-    world_pipeline.invalidate(_world_key(p))
+    world_update.invalidate(p)
     return p
-
-
-def _world_key(p):
-    return str(p.out.resolve())
 
 
 def _world_issue(p, model_ready):
@@ -1391,7 +1394,7 @@ def _world_issue(p, model_ready):
 
 
 def _refresh_world_workflow(p):
-    record = world_pipeline.get(_world_key(p)) if p else {}
+    record = world_update.load_state(p) if p else {}
     has_database = bool(p and p.db.is_file())
     resumable = record.get("status") in ("failed", "stopped", "running")
     action = "update" if has_database else "build"
@@ -1424,39 +1427,34 @@ def _refresh_world_workflow(p):
 
 def do_world_stop():
     global _world_stop_requested
-    if not _world_running:
+    if not _world_running or _world_process is None:
         return
     _world_stop_requested = True
     if _world_stage == 0:
-        qm.stop_active()
+        # Extraction caches every finished unit, so stopping it at once loses
+        # only the calls in flight; the next run resumes from the cache.
+        _world_process.terminate()
+    else:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        WORLD_STOP.write_bytes(b"")
     world_status_label.set_text("Stopping extraction..." if _world_stage == 0 else "Finishing this step, then stopping...")
     world_stop_button.disable()
 
 
-async def _extract_world(p, folders, layer):
-    job = qm.start_exclusive_job(str(p.vault), str(p.root),
-                                 [f"{folder}/*" for folder in folders] or ["*"], _ui_schemas(p), layer)
-    while True:
-        qm.poll()
-        if qm.active is None:
-            entry = next((entry for entry in qm.get_history() if entry["id"] == job.id), None)
-            if not entry:
-                raise RuntimeError("Extraction finished without a saved result.")
-            if entry.get("stopped_by_user") or _world_stop_requested:
-                raise PipelineStopped("Extraction stopped. Completed extraction work will be reused.")
-            if entry["exit_code"] != 0:
-                raise RuntimeError(entry.get("log_tail") or f"Extraction failed (exit {entry['exit_code']}).")
-            status = entry.get("final_status") or {}
-            return f"{status.get('done', 0)} units processed"
-        progress = qm.get_active_progress() or {}
-        fraction = _fraction(progress.get("done", 0), progress.get("total", 0))
-        world_progress.set_value(fraction / 5)
-        world_status_label.set_text(f"Step 1/5 - Extract notes: {progress.get('done', 0)}/{progress.get('total', 0)} units")
-        await asyncio.sleep(0.2)
+def _world_update_command(name: str, folders: list[str], layer: str, schemas: list[str]) -> list[str]:
+    cmd = [sys.executable, "-m", "world_index.cli", "update", "--world", name, "--layer", layer,
+           "--config", str(DEFAULT_CONFIG), "--status-file", str(WORLD_STATUS), "--stop-file", str(WORLD_STOP)]
+    for folder in folders:
+        cmd += ["--only", folder]
+    for schema in schemas:
+        cmd += ["--schema", schema]
+    return cmd
 
 
 async def do_world_update():
-    global _world_running, _world_stop_requested, _world_stage
+    """Runs `world update` — the same command an agent runs — and shows its
+    progress from the files it writes."""
+    global _world_running, _world_stop_requested, _world_stage, _world_process
     if _world_running:
         return
     p = _paths(notify=False)
@@ -1464,64 +1462,47 @@ async def do_world_update():
     if issue:
         world_ready_label.set_text(issue)
         return
-    folders = list(world_folder_select.value or [])
-    layer = world_layer_select.value
-    current_settings = settings.model_copy(deep=True)
-    extras = list(_extra_sources())
-    _world_running, _world_stop_requested = True, False
-    _world_stage = 0
+    _world_running, _world_stop_requested, _world_stage = True, False, 0
     _refresh_readiness()
-
-    def on_stage(index, total, label, summary):
-        global _world_stage
-        _world_stage = index
-        world_status_label.set_text(f"Step {index + 1}/{total} - {label}")
-        world_progress.set_value(index / total)
-        world_summary_label.set_text("\n".join(f"{stage}: {value}" for stage, value in summary.items()))
-        _refresh_readiness()
-
-    async def extract():
-        return await _extract_world(p, folders, layer)
-
-    async def merge():
-        written = await run.io_bound(merge_mod.merge_all, p.process, _ui_schemas(p))
-        return f"{len(written)} note/schema groups"
-
-    async def group():
-        report = await run.io_bound(gn.ensure_frontier_groups, p.merged, p.name_groups, current_settings, _reference_fields(p))
-        return _grouping_summary(report)
-
-    async def combine():
-        written = await run.io_bound(ce.combine_all, p.merged, p.name_groups, p.result)
-        return f"{len(written)} combined files"
-
-    async def build():
-        sources = [(p.result, world_registry.CANON)] + extras
-        missing = [str(path) for path, _ in sources if not path.is_dir()]
-        if missing:
-            raise RuntimeError("Missing result folders: " + ", ".join(missing))
-        result = await run.io_bound(fn.build_world_db, sources, p.db)
-        if result.returncode:
-            raise RuntimeError(result.stderr[-2000:] or f"Database build failed (exit {result.returncode}).")
-        return "Database ready for Claude and ChatGPT"
-
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    for path in (WORLD_STATUS, WORLD_STOP):
+        path.unlink(missing_ok=True)
+    cmd = _world_update_command(world_select.value, list(world_folder_select.value or []),
+                                world_layer_select.value, _ui_schemas(p))
+    total = len(world_update.STEPS)
     try:
-        prompts = {path.name: path.read_text(encoding="utf-8") for path in current_settings.prompts_dir.glob("*.md")}
-        signature = await run.io_bound(source_signature, p.vault, folders,
-                                      {"settings": current_settings.model_dump(mode="json"), "folders": folders,
-                                       "layer": layer, "prompts": prompts, "extra_sources": extras})
-        await world_pipeline.execute(_world_key(p), signature,
-                                     [("Extract notes", extract), ("Merge notes", merge),
-                                      ("Group names", group), ("Combine entities", combine), ("Build database", build)],
-                                     on_stage=on_stage, stopped=lambda: _world_stop_requested)
-        ui.notify("World updated")
-    except PipelineStopped:
-        pass
-    except Exception as error:
-        world_status_label.set_text(f"World update stopped: {error}")
-        ui.notify(f"World update stopped: {error}", type="negative")
+        with open(WORLD_LOG, "w", encoding="utf-8") as log:
+            _world_process = subprocess.Popen(cmd, cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT)
+            while _world_process.poll() is None:
+                state = world_update.load_state(p)
+                if state.get("status") == "running":
+                    _world_stage = state.get("step", 0)
+                    label = f"Step {_world_stage + 1}/{total} - {state.get('stage', '')}"
+                    fraction = _world_stage / total
+                    if _world_stage == 0 and WORLD_STATUS.is_file():
+                        try:
+                            progress = json.loads(WORLD_STATUS.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            progress = {}
+                        label += f": {progress.get('done', 0)}/{progress.get('total', 0)} units"
+                        fraction = _fraction(progress.get("done", 0), progress.get("total", 0)) / total
+                    world_status_label.set_text(label)
+                    world_progress.set_value(fraction)
+                    world_summary_label.set_text(
+                        "\n".join(f"{stage}: {value}" for stage, value in state.get("summary", {}).items()))
+                    _refresh_readiness()
+                await asyncio.sleep(0.3)
+        code = _world_process.returncode
+        if code == 0:
+            ui.notify("World updated")
+        elif not _world_stop_requested:
+            tail = WORLD_LOG.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:] or [""]
+            message = tail[0].removeprefix("error: ") or f"exit {code}"
+            world_status_label.set_text(f"World update stopped: {message}")
+            ui.notify(f"World update stopped: {message}", type="negative")
     finally:
-        _world_running = False
+        _world_running, _world_process = False, None
+        WORLD_STOP.unlink(missing_ok=True)
         _refresh_readiness()
 
 
@@ -1651,7 +1632,7 @@ async def do_build_db():
     p = _paths()
     if p is None:
         return
-    world_pipeline.invalidate(_world_key(p))
+    world_update.invalidate(p)
     sources, missing = _build_sources()
     if not sources:
         ui.notify(f"no result/ folder to build from — run Combine first ({missing})", type="warning")

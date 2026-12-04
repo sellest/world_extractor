@@ -384,12 +384,44 @@ merging answers into a chronology.
 - `--world NAME` — which registered world to query.
 - `--db PATH` — a database file directly, registered or not.
 
+## Managing worlds
+
+Everything the dashboard does to a world is a command too, so an agent can do
+it. The dashboard's "Update world" button runs `update` itself.
+
+| Command | Does |
+| --- | --- |
+| `worlds` | lists registered worlds, whether each is built, and how its last update ended |
+| `create NAME --notes DIR --out DIR [--source DIR=LAYER]` | registers a world (`--replace` to overwrite one) |
+| `update [--only FOLDER] [--layer L] [--schema T]` | extract → merge → group names → combine → build. **Calls paid models** |
+| `update --estimate` | what `update` would extract, from file reads only — no model call |
+| `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
+| `fix list` / `fix undo ID` | corrections and whether each still applies; remove one |
+| `fix delete-fact FACT_ID` | removes a wrong fact (`#fN`) |
+| `fix add-fact TEXT --name N` | records something the notes don't say, as the user's words |
+| `fix set-field FIELD VALUE --name N` | replaces an observation such as `role` |
+| `fix rename NEW --name N` / `fix change-kind KIND --name N` | renames / re-kinds an entity; onto an existing namesake, the two merge |
+| `fix delete-entity --name N` | removes an entity that isn't real |
+
+`fix` commands take `--id` instead of `--name`, and `--kind` to narrow a name.
+Corrections are saved next to `world.db` and survive every rebuild; see
+[MCP_README.md](MCP_README.md#corrections).
+
+`update` resumes where a failed or stopped run left off when the notes and
+options are unchanged (its checkpoint is `process/update_state.json`), and
+extraction never repeats a finished unit. Name grouping calls its model again
+whenever the set of names changes, which also happens when `--only` leaves out
+notes that changed since their last extraction: they drop out until extracted
+again.
+
 ## Exit codes & staleness
 
 - `0` success, **including "no matches"** — an empty result is a valid answer,
   not an error.
-- `1` bad input (unknown `--layer`/`--kind` value).
+- `1` bad input (unknown `--layer`/`--kind` value, unknown world, a correction
+  that matches nothing).
 - `2` database file missing.
+- `3` `update` stopped by its `--stop-file` before finishing.
 - If a source file changed since the build, a `warning: database is stale…` line
   goes to **stderr** and the query still runs. A stale answer with a warning
   beats no answer.
