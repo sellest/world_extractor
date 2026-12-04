@@ -21,11 +21,5 @@ min_note_chars: 200
 max_chunk_chars: 2500
 prompts_dir: "prompts"
 
-schemas:
-  - characters
-  - locations
-  - items
-  - factions
-  - events
-  - threads
-  - relationships
+# Which entity types are extracted is not set here: see entity_types.yaml,
+# or a world's own entity_types.yaml in its output folder.

@@ -47,7 +47,6 @@ from . import source_extraction as se
 from .cli import _check_staleness
 
 VALID_LAYERS = set(ALL_LAYERS)
-VALID_KINDS = {"character", "location", "item", "faction", "event", "thread"}
 
 INSTRUCTIONS_PATH = Path(__file__).with_name("instructions.md")
 mcp = FastMCP("world", instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"))
@@ -129,11 +128,16 @@ def _vault(name: str | None = None) -> Path:
     return registry.resolve_vault(_active_world)
 
 
-def _bad_enum(layer: str | None, kind: str | None) -> str | None:
+def _bad_enum(layer: str | None, kind: str | None, world: str | None = None) -> str | None:
+    """Layers are fixed, so a bad one is caught before the database is
+    opened. Kinds are whatever entity types the world was built with, so
+    they are read from its database."""
     if layer and layer not in VALID_LAYERS:
         return f"invalid layer {layer!r}; use one of {sorted(VALID_LAYERS)}"
-    if kind and kind not in VALID_KINDS:
-        return f"invalid kind {kind!r}; use one of {sorted(VALID_KINDS)}"
+    if kind:
+        kinds = {row[0] for row in _connect(world).execute("SELECT DISTINCT kind FROM entities")}
+        if kind not in kinds:
+            return f"invalid kind {kind!r}; this world has {sorted(kinds)}"
     return None
 
 
@@ -175,7 +179,7 @@ def list_entities(world: str | None = None, kind: str | None = None, layer: str 
     Entities nothing was extracted about — named only by a relationship, so
     they carry edges but no facts — are left out; pass inferred=true to
     include them."""
-    return _bad_enum(layer, kind) or render.render_list(
+    return _bad_enum(layer, kind, world) or render.render_list(
         q.list_entities(_connect(world), kind=kind, layer=layer, limit=limit, offset=offset,
                         include_inferred=inferred), kind
     )
@@ -191,7 +195,7 @@ def who(name: str | None = None, id: int | None = None, world: str | None = None
     and/or kind ('character'/'location'/'event'/'thread') to narrow it.
     Identical observations in one layer are collapsed in Markdown. Pass
     as_json=true for the complete original observation list."""
-    error = _bad_enum(layer, kind)
+    error = _bad_enum(layer, kind, world)
     if error:
         return error
     result = q.who(_connect(world), name, id=id, layer=layer, kind=kind)
@@ -216,7 +220,7 @@ def facts(name: str | None = None, id: int | None = None, world: str | None = No
     instead of name, same as who. Equal quote/layer rows collapse across
     notes with all source links retained; positions=true preserves distinct
     occurrences. quiet=true omits quote text."""
-    return _bad_enum(layer, kind) or render.render_facts(
+    return _bad_enum(layer, kind, world) or render.render_facts(
         q.facts_for(_connect(world), name, id=id, layer=layer, kind=kind, since=since, limit=limit, offset=offset), name,
         positions=positions, quiet=quiet,
     )
@@ -238,7 +242,7 @@ def search(text: str, world: str | None = None, kind: str | None = None, layer: 
     The name-match block leaves out entities nothing was extracted about —
     named only by a relationship, so they carry edges but no facts. Pass
     inferred=true to include them."""
-    return _bad_enum(layer, kind) or render.render_search(
+    return _bad_enum(layer, kind, world) or render.render_search(
         q.search(_connect(world), text, kind=kind, layer=layer, limit=limit, offset=offset,
                  include_inferred=inferred), text
     )
@@ -252,7 +256,7 @@ def related(name: str | None = None, id: int | None = None, world: str | None = 
     Exact duplicates including evidence quote and direction collapse within
     a layer, retaining source links from other notes.
     Locations carry no edges. id works instead of name, same as who."""
-    return _bad_enum(layer, kind) or render.render_related(
+    return _bad_enum(layer, kind, world) or render.render_related(
         q.related(_connect(world), name, id=id, depth=depth, layer=layer, kind=kind, limit=limit, offset=offset), name
     )
 
@@ -290,7 +294,7 @@ def timeline(world: str | None = None, from_episode: str | None = None, to_episo
     — a range asks about chapter-placed events only — or entity/entity_id
     for events a given character was involved in (entity_id works instead
     of entity)."""
-    return _bad_enum(layer, kind) or render.render_timeline(
+    return _bad_enum(layer, kind, world) or render.render_timeline(
         q.timeline(_connect(world), from_=from_episode, to=to_episode, entity=entity, entity_id=entity_id,
                    layer=layer, kind=kind, limit=limit, offset=offset),
         entity, positions=positions,
@@ -302,7 +306,7 @@ def where(name: str | None = None, id: int | None = None, world: str | None = No
           layer: str | None = None, kind: str | None = None, limit: int = 20, offset: int = 0) -> str:
     """Which notes mention an entity most, by fact count. id works instead of
     name, same as who."""
-    return _bad_enum(layer, kind) or render.render_where(
+    return _bad_enum(layer, kind, world) or render.render_where(
         q.where(_connect(world), name, id=id, layer=layer, kind=kind, limit=limit, offset=offset), name
     )
 

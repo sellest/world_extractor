@@ -60,8 +60,8 @@ Useful flags:
 
 - `--only "chapters/*"`: select vault-relative globs; repeat to include several.
   Explicitly naming an excluded folder includes it, except for the output folder.
-- `--schema characters`: select schemas; repeat for several. The configured list
-  applies when no schema is specified.
+- `--schema characters`: select entity types; repeat for several. With none,
+  every type of the world runs (see "Entity types" below).
 - `--layer canon`, `account`, or `reference`: choose the source's meaning.
 - `--sample N` / `--limit N`: process at most N notes.
 - `--dry-run`: make real sample calls and estimate runtime without writing
@@ -77,6 +77,19 @@ with `verified: false`, so inspect the summary's quote-match and quarantine data
 Successful units are written atomically. Rerunning reuses valid cache entries,
 and renamed notes can reuse unchanged content without another model call.
 Model output can vary between identical calls.
+
+## Entity types
+
+What each pass looks for is listed in `extraction_pipeline/entity_types.yaml`:
+characters, locations, items, factions, events and threads, plus the fixed
+`relationships` pass whenever characters are on the list. A world can use its
+own list instead: copy that file into the world's output folder (next to
+`world.db`) and edit it. Add a type with a `describe` line and its fields and a
+prompt is generated for it from `prompts/custom_entity.md`; remove a type to
+stop paying for it. The comments at the top of the file explain every key.
+
+Editing a generated type re-extracts only that type. The built-in types keep
+their hand-written prompts, so their cached results stay valid.
 
 ## 2. Merge current chunks
 

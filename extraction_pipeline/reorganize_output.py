@@ -17,8 +17,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import entity_types
 from .combine_entities import combine_all
-from .schemas import ALL_SCHEMAS
 
 
 def _merge_move_dir(src: Path, dst: Path, collisions: list[str]) -> None:
@@ -56,7 +56,7 @@ def reorganize(out_dir: Path) -> None:
     moved = []
     collisions: list[str] = []
 
-    for schema_name in ALL_SCHEMAS:
+    for schema_name in entity_types.for_output(out_dir).schemas:
         src = out_dir / schema_name
         if src.is_dir():
             dst = process_dir / schema_name

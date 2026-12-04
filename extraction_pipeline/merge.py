@@ -31,7 +31,7 @@ from typing import Callable
 
 from .cache import atomic_write_json, existing_cache_key
 from .manifest import current_chunk_paths, load_manifest
-from .schemas import ALL_SCHEMAS
+from . import entity_types
 
 CHUNK_FILE_RE = re.compile(r"^(?P<stem>.+)\.chunk-(?P<index>\d+)\.json$")
 
@@ -196,7 +196,9 @@ def merge_all(
     output_root: Path, schemas: list[str] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> list[Path]:
-    schemas = schemas or ALL_SCHEMAS
+    # output_root is the world's process/ folder; its entity types live
+    # one level up, in the output folder.
+    schemas = schemas or entity_types.for_output(output_root.parent).schemas
     written = []
     groups = []
     manifest = load_manifest(output_root)
@@ -224,8 +226,10 @@ def merge_all(
     # notes that disappeared, moved, or no longer have valid extraction units.
     if manifest is not None:
         keep = set(written)
-        for schema_name in ALL_SCHEMAS:
-            for path in (output_root / "merged" / schema_name).rglob("*.json"):
+        merged_root = output_root / "merged"
+        merged_dirs = sorted(p.name for p in merged_root.iterdir() if p.is_dir()) if merged_root.is_dir() else []
+        for schema_name in merged_dirs:
+            for path in (merged_root / schema_name).rglob("*.json"):
                 if schema_name in schemas:
                     stale = path not in keep
                 else:
@@ -245,7 +249,8 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # note paths are often non-ASCII; Windows consoles default to a codepage that can't print them
     parser = argparse.ArgumentParser(description="Merge per-chunk extraction output into one file per note+schema.")
     parser.add_argument("--out", type=Path, required=True, help="same --out given to the extraction run (contains process/<schema>/ subfolders)")
-    parser.add_argument("--schema", action="append", choices=ALL_SCHEMAS, help="repeatable; default: all")
+    parser.add_argument("--schema", action="append",
+                        help="repeatable; default: every type in the world's entity_types.yaml")
     args = parser.parse_args()
 
     written = merge_all(args.out / "process", args.schema)

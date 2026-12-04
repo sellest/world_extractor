@@ -110,7 +110,7 @@ def test_frontier_grouping_uses_dedicated_model_and_api_context(tmp_path, monkey
     client = FakeClient([json.dumps({"groups": [{"names": ["Vex", "Baron Vex"], "confidence": "high"}]})])
     factory = Mock(return_value=client)
     monkeypatch.setattr(gn, "make_client", factory)
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {"Vex": [], "Baron Vex": []})
     out = tmp_path / "name_groups.json"
     report = gn.ensure_frontier_groups(tmp_path, out, settings)
     chosen = factory.call_args.args[0]
@@ -123,7 +123,7 @@ def test_frontier_grouping_uses_dedicated_model_and_api_context(tmp_path, monkey
 
 def test_frontier_grouping_reuses_existing_manual_groups_without_a_call(tmp_path, monkeypatch):
     settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": []})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {"Vex": []})
     factory = Mock(side_effect=AssertionError("must not call the API"))
     monkeypatch.setattr(gn, "make_client", factory)
     out = tmp_path / "name_groups.json"
@@ -135,7 +135,7 @@ def test_frontier_grouping_reuses_existing_manual_groups_without_a_call(tmp_path
 
 def test_new_names_regenerate_groups_and_keep_the_previous_report(tmp_path, monkeypatch):
     settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {"Vex": [], "Baron Vex": []})
     response = json.dumps({"groups": [{"names": ["Vex", "Baron Vex"], "confidence": "high"}]})
     monkeypatch.setattr(gn, "make_client", lambda *_a, **_kw: FakeClient([response]))
     out = tmp_path / "name_groups.json"
@@ -148,7 +148,7 @@ def test_new_names_regenerate_groups_and_keep_the_previous_report(tmp_path, monk
 
 def test_failed_grouping_leaves_the_previous_report_untouched(tmp_path, monkeypatch):
     settings = make_settings(tmp_path).model_copy(update={"provider": "anthropic"})
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": [], "Baron Vex": []})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {"Vex": [], "Baron Vex": []})
     monkeypatch.setattr(gn, "make_client", Mock(side_effect=RuntimeError("provider unavailable")))
     out = tmp_path / "name_groups.json"
     out.write_text('{"groups": []}', encoding="utf-8")
@@ -161,7 +161,7 @@ def test_failed_grouping_leaves_the_previous_report_untouched(tmp_path, monkeypa
 
 def test_empty_name_list_saves_empty_groups_without_an_api_call(tmp_path, monkeypatch):
     settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {})
     factory = Mock(side_effect=AssertionError("must not call the API"))
     monkeypatch.setattr(gn, "make_client", factory)
     out = tmp_path / "name_groups.json"
@@ -172,7 +172,7 @@ def test_empty_name_list_saves_empty_groups_without_an_api_call(tmp_path, monkey
 
 def test_removed_names_regenerate_groups_without_retired_aliases(tmp_path, monkeypatch):
     settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
-    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": []})
+    monkeypatch.setattr(gn, "collect_names", lambda _root, _fields=None: {"Vex": []})
     response = json.dumps({"groups": [{"names": ["Vex"], "confidence": "high"}]})
     monkeypatch.setattr(gn, "make_client", lambda *_a, **_kw: FakeClient([response]))
     out = tmp_path / "name_groups.json"

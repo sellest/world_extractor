@@ -10,7 +10,6 @@ from .config import default_config_path, load_settings
 from .layers import EXTRACTABLE_LAYERS, describe
 from .providers import PROVIDERS, ProviderConfigError, make_client
 from .runner import dry_run, run
-from .schemas import ALL_SCHEMAS
 from .summary import write_summary
 
 DEFAULT_CONFIG = default_config_path()
@@ -21,7 +20,9 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--schema", action="append", choices=ALL_SCHEMAS, help="repeatable; default: all")
+    parser.add_argument("--schema", action="append",
+                        help="an entity type (or relationships) to extract; repeatable; default: every "
+                             "type in the world's entity_types.yaml")
     parser.add_argument("--only", action="append", help="repeatable; glob against vault-relative note path, OR'd together")
     parser.add_argument("--sample", type=int)
     parser.add_argument("--limit", type=int)
@@ -89,7 +90,8 @@ def main() -> None:
             sample=args.sample, limit=args.limit, force=args.force,
             concurrency=args.concurrency, status_path=args.status_file,
         )
-    except ProviderConfigError as e:
+    except (ProviderConfigError, ValueError) as e:
+        # ValueError: an unknown --schema or a malformed entity_types.yaml.
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
     summary_path = settings.output_path / "result" / "RUN_SUMMARY.md"

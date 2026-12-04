@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "ThreadEntity": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "hook",
+            "promise",
+            "prophecy",
+            "debt",
+            "mystery",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "raised_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Raised By"
+        },
+        "involves": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Involves",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "resolved",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "kind",
+        "status",
+        "quote"
+      ],
+      "title": "ThreadEntity",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "entities": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ThreadEntity"
+      },
+      "title": "Entities",
+      "type": "array"
+    }
+  },
+  "title": "ThreadExtractionResult",
+  "type": "object"
+}

@@ -15,19 +15,21 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-
-# Fields that name another entity rather than describing this one. They
-# matter here because world_index.build resolves them against the alias
-# index and INVENTS an entity for anything it can't match — so a name that
-# only ever appears in one of these still needs grouping, or "Неронвейном"
-# becomes a second Неронвейн. Not schema-specific: any of these keys on any
-# entity is treated as a name.
-REFERENCE_FIELDS = ("from", "to", "participants", "involves", "raised_by",
-                    "held_by", "located_at", "leader", "members", "based_at")
+from . import entity_types
 
 
-def collect_names(root: Path) -> dict[str, list[str]]:
-    """Returns {name: [relative file paths where it appears]}."""
+def collect_names(root: Path, reference_fields: tuple[str, ...] | None = None) -> dict[str, list[str]]:
+    """Returns {name: [relative file paths where it appears]}.
+
+    `reference_fields` are the fields that name another entity rather than
+    describing this one (the entity types' links, see
+    Registry.reference_fields; default: those of the default types). They
+    matter here because world_index.build resolves them against the alias
+    index and INVENTS an entity for anything it can't match — so a name that
+    only ever appears in one of these still needs grouping, or "Неронвейном"
+    becomes a second Неронвейн. Not schema-specific: any of these keys on any
+    entity is treated as a name."""
+    reference_fields = reference_fields or entity_types.defaults().reference_fields()
     names: dict[str, list[str]] = defaultdict(list)
     for path in sorted(root.rglob("*.json")):
         try:
@@ -43,7 +45,7 @@ def collect_names(root: Path) -> dict[str, list[str]]:
                 continue
             if isinstance(entity.get("name"), str):
                 names[entity["name"]].append(rel)
-            for field in REFERENCE_FIELDS:
+            for field in reference_fields:
                 value = entity.get(field)
                 for name in (value if isinstance(value, list) else [value]):
                     if isinstance(name, str) and name.strip():

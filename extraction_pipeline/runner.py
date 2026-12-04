@@ -18,10 +18,9 @@ from .chunking import chunk_note
 from .config import Settings
 from .discovery import NoteFile, discover
 from .manifest import update_manifest
-from .prompt_loader import load_prompt
 from .providers import ModelClient
 from .retry import call_with_retry
-from .schemas import SCHEMA_REGISTRY
+from . import entity_types
 from .schemas.envelope import ExtractionEnvelope, RejectedItem, Stats
 from .validation import REFERENCE_MAX_QUOTE_CHARS, sanity_flags, verify_quotes
 
@@ -184,8 +183,8 @@ def _process_unit(
     settings: Settings,
     client: ModelClient,
     force: bool,
+    result_model,
 ) -> UnitStats:
-    result_model = SCHEMA_REGISTRY[schema_name]
     out_path = output_path_for(_process_root(settings), schema_name, note.note_path, chunk_index)
 
     stats = UnitStats(note_path=note.note_path, schema=schema_name, chunk_index=chunk_index)
@@ -281,6 +280,21 @@ def _ordered_schemas(schemas: list[str]) -> list[str]:
     return sorted(schemas, key=lambda s: s == "relationships")
 
 
+def _passes(settings: Settings, schemas: list[str] | None) -> tuple[list[str], dict, dict]:
+    """The passes to run, in order, with each one's prompt and result model.
+    By default every pass the world's entity types define; a name that isn't
+    one of them is a mistake to report before any call is made."""
+    registry = entity_types.for_output(settings.output_path)
+    unknown = sorted(set(schemas or []) - set(registry.schemas))
+    if unknown:
+        raise ValueError(f"unknown entity type(s) {', '.join(unknown)}; this world has "
+                         f"{', '.join(registry.schemas)}")
+    schemas = _ordered_schemas(schemas or registry.schemas)
+    prompts = {s: registry.prompt(s, settings.prompts_dir) for s in schemas}
+    models = {s: registry.result_model(s) for s in schemas}
+    return schemas, prompts, models
+
+
 def _build_jobs(notes: list[NoteFile], schemas: list[str], prompts: dict, settings: Settings) -> list[tuple]:
     jobs = []
     for note in notes:
@@ -303,7 +317,7 @@ def run(
     concurrency: int | None = None,
     status_path: Path | None = None,
 ) -> RunReport:
-    schemas = _ordered_schemas(schemas or settings.schemas)
+    schemas, prompts, models = _passes(settings, schemas)
     discovered = discover(settings, only_glob)
     notes = discovered
 
@@ -313,8 +327,6 @@ def run(
     cap = sample or limit
     if cap:
         notes = notes[:cap]
-
-    prompts = {s: load_prompt(settings.prompts_dir / f"{s}.md") for s in schemas}
 
     report = RunReport(started_at=time.monotonic())
     workers = concurrency or settings.concurrency
@@ -355,7 +367,7 @@ def run(
         note, schema_name, chunk, prompt_version, prompt_body = job
         return _process_unit(
             note, schema_name, chunk.chunk_index, chunk.text, chunk.chunk_total,
-            chunk.preamble_chars, prompt_version, prompt_body, settings, client, force,
+            chunk.preamble_chars, prompt_version, prompt_body, settings, client, force, models[schema_name],
         )
 
     if workers <= 1:
@@ -464,12 +476,11 @@ def dry_run(
     same note runs first (note-major order). projected_calls still
     counts them, since a real run will actually make those calls.
     """
-    schemas = _ordered_schemas(schemas or settings.schemas)
+    schemas, prompts, models = _passes(settings, schemas)
     notes = discover(settings, only_glob)
     if only_glob:
         globs = [only_glob] if isinstance(only_glob, str) else only_glob
         notes = [n for n in notes if any(fnmatch.fnmatch(n.note_path, g) for g in globs)]
-    prompts = {s: load_prompt(settings.prompts_dir / f"{s}.md") for s in schemas}
     jobs = _build_jobs(notes, schemas, prompts, settings)
 
     total_chunks = len({(j[0].note_path, j[2].chunk_index) for j in jobs})
@@ -482,7 +493,7 @@ def dry_run(
         prompt, status = _build_prompt(note, schema_name, chunk.chunk_index, chunk.text, prompt_body, settings)
         if status != "ok":
             continue
-        result_model = SCHEMA_REGISTRY[schema_name]
+        result_model = models[schema_name]
         start = time.monotonic()
         call_with_retry(
             client, settings.model, prompt, result_model.model_json_schema(), result_model,

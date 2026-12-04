@@ -18,7 +18,9 @@ CREATE TABLE notes (
 CREATE TABLE entities (
     id INTEGER PRIMARY KEY,
     canonical_name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('character', 'location', 'item', 'faction', 'event', 'thread')),
+    -- the entity type's `kind` (extraction_pipeline/entity_types.yaml, or the
+    -- world's own entity_types.yaml): not a fixed list, so no CHECK here
+    kind TEXT NOT NULL,
     -- 1 when nothing was ever extracted ABOUT this entity: it exists only
     -- because a relationship, event participant or held_by field named it.
     -- Such a row carries real edges but no facts, and there are thousands

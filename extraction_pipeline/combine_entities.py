@@ -1,19 +1,20 @@
 """
 Step 5 — produces result/: the final, flat, human-facing output. For
-schemas whose entities carry a `name` field (characters, locations), folds
+named entity types (characters, locations, ... — see entity_types.yaml), folds
 every entity whose name is in the same name_groups.json group (see
 group_names.py) into ONE combined entity, spanning notes if the group
 does. This is the explicit, human-reviewable cross-note/cross-name-spelling
 step that merge.py deliberately does NOT do on its own (merge.py only
 combines exact-match names within a single note).
 
-Schemas without a `name` field (events, threads, relationships) have no
+Occurrence types and relationships (events, threads, relationships) have no
 cross-note identity to resolve, so they're just flattened: every note's
 merged entities concatenated into one list, no grouping or deduplication
 needed since each entity's own facts already carry the note/chunk they
 came from.
 
-Either way, output is one file per schema, not per note.
+Either way, output is one file per schema, not per note — plus the entity
+types used, so the database build reads the same ones.
 """
 from __future__ import annotations
 
@@ -25,12 +26,7 @@ from typing import Callable
 
 from .cache import atomic_write_json
 from .merge import _dedupe_preserve_order, _merge_facts, _merge_scalar_or_list
-from .schemas import ALL_SCHEMAS
-
-# Schemas whose entities carry a `name` field — the only ones name_groups.json
-# has anything to say about. The rest have no cross-note identity to
-# resolve and are just flattened.
-NAMED_SCHEMAS = {"characters", "locations", "items", "factions"}
+from . import entity_types
 
 
 def _load_groups(name_groups_path: Path) -> tuple[list[dict], dict[str, int]]:
@@ -130,15 +126,23 @@ def note_layers(merged_root: Path) -> dict[str, str]:
 def combine_all(
     merged_root: Path, groups_path: Path, out_root: Path,
     on_progress: Callable[[int, int, str], None] | None = None,
+    registry: entity_types.Registry | None = None,
 ) -> list[Path]:
     groups, name_to_group = _load_groups(groups_path)
+    # out_root is the world's result/ folder; its entity types live one
+    # level up, in the output folder.
+    registry = registry or entity_types.for_output(out_root.parent)
+    schemas = registry.schemas
+    # Only named types have a cross-note identity for name_groups.json to
+    # resolve; the rest are just flattened.
+    named = {t.name for t in registry.named}
 
     written = []
-    for index, schema_name in enumerate(ALL_SCHEMAS):
+    for index, schema_name in enumerate(schemas):
         if on_progress:
-            on_progress(index, len(ALL_SCHEMAS) + 1, schema_name)
+            on_progress(index, len(schemas) + 1, schema_name)
         schema_dir = merged_root / schema_name
-        if schema_name in NAMED_SCHEMAS:
+        if schema_name in named:
             entities = _collect_entities(schema_dir, require_name=True)
             combined = combine_entities(entities, groups, name_to_group)
         else:
@@ -149,14 +153,18 @@ def combine_all(
         written.append(out_path)
 
     if on_progress:
-        on_progress(len(ALL_SCHEMAS), len(ALL_SCHEMAS) + 1, "note layers")
+        on_progress(len(schemas), len(schemas) + 1, "note layers")
     layers = note_layers(merged_root)
     layers_path = out_root / "note_layers.json"
     atomic_write_json(layers_path, layers)
     written.append(layers_path)
 
+    types_path = out_root / entity_types.SNAPSHOT_NAME
+    atomic_write_json(types_path, registry.snapshot())
+    written.append(types_path)
+
     if on_progress:
-        on_progress(len(ALL_SCHEMAS) + 1, len(ALL_SCHEMAS) + 1, "complete")
+        on_progress(len(schemas) + 1, len(schemas) + 1, "complete")
     return written
 
 
