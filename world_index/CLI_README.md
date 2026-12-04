@@ -372,6 +372,7 @@ it. The dashboard's "Update world" button runs `update` itself.
 | --- | --- |
 | `worlds` | lists registered worlds, whether each is built, and how its last update ended |
 | `create NAME --notes DIR --out DIR [--source DIR=LAYER]` | registers a world (`--replace` to overwrite one) |
+| `edit NAME [--notes DIR] [--out DIR] [--no-move]` | points a world at other folders, keeping its extra sources. The results folder holds the extraction cache, so its contents move to the new `--out`; a new folder that already holds results is used as it is. `--no-move` leaves them behind (the next update pays to extract everything again) |
 | `update [--only FOLDER] [--layer L] [--schema T]` | extract → merge → group names → combine → build. **Calls paid models** |
 | `update --estimate` | what `update` would extract, from file reads only — no model call |
 | `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after |

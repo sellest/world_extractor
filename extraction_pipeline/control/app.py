@@ -473,6 +473,17 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
             i18n.bind(ui.button(on_click=lambda: create_dialog.close()).props("flat"), "create.cancel")
             i18n.bind(ui.button(on_click=lambda: do_create_world()), "create.save")
 
+    with ui.dialog() as edit_dialog, ui.card().classes("w-full max-w-2xl"):
+        i18n.bind(ui.label(), "edit.title").classes("text-xl font-semibold")
+        edit_notes_input = i18n.bind(_path_input(""), "create.notes", "label")
+        edit_out_input = i18n.bind(_path_input(""), "create.out", "label")
+        edit_move_checkbox = i18n.bind(ui.checkbox(value=True), "edit.move")
+        i18n.bind(ui.label(), "edit.hint").classes("text-xs")
+        edit_status_label = ui.label("").classes("text-sm text-negative")
+        with ui.row().classes("w-full justify-end"):
+            i18n.bind(ui.button(on_click=lambda: edit_dialog.close()).props("flat"), "create.cancel")
+            i18n.bind(ui.button(on_click=lambda: do_edit_world()), "edit.save")
+
     with ui.tab_panels(value="worlds").classes("w-full") as screen_panels:
         # ---------------- Worlds screen ----------------
         with ui.tab_panel("worlds"):
@@ -491,8 +502,11 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                         with ui.column().classes("gap-0 grow"):
                             ws_title = ui.label("").classes("text-xl font-semibold")
                             ws_info = ui.column().classes("gap-0")
-                        i18n.bind(ui.button(icon="category", on_click=lambda: show_screen("entities"))
-                                  .props("outline"), "world.types_entities")
+                        with ui.column().classes("gap-2 items-stretch"):
+                            i18n.bind(ui.button(icon="category", on_click=lambda: show_screen("entities"))
+                                      .props("outline"), "world.types_entities")
+                            i18n.bind(ui.button(icon="folder", on_click=lambda: open_edit_dialog())
+                                      .props("outline"), "edit.open")
                 with ui.card().classes("w-full"):
                     ws_folders = i18n.bind(ui.select([], multiple=True), "world.folders", "label") \
                         .classes("w-full").props("use-chips")
@@ -2448,6 +2462,37 @@ async def do_world_estimate():
         ws_estimate_label.set_text(str(e))
         return
     ws_estimate_label.set_text(sc.estimate_text(plan))
+
+
+def open_edit_dialog() -> None:
+    p = _paths(notify=False)
+    if p is None:
+        return
+    edit_notes_input.set_value(str(p.vault))
+    edit_out_input.set_value(str(p.out))
+    edit_move_checkbox.set_value(True)
+    edit_status_label.set_text("")
+    edit_dialog.open()
+
+
+async def do_edit_world():
+    if _world_running:
+        edit_status_label.set_text(t("types.busy"))
+        return
+    notes, out = _as_path(edit_notes_input.value), _as_path(edit_out_input.value)
+    if notes is None or out is None:
+        edit_status_label.set_text(t("edit.both"))
+        return
+    try:
+        events = await run.io_bound(manage.edit_world, world_select.value, notes, out, edit_move_checkbox.value)
+    except (ValueError, OSError) as e:
+        edit_status_label.set_text(str(e))
+        return
+    edit_dialog.close()
+    ui.notify(" ".join(t(f"edit.{e}") for e in events) or t("edit.nothing"),
+              type="warning" if "left" in events else "positive", multi_line=True)
+    load_world()  # the developer view reads the folders from the registry again
+    render_world_screen()
 
 
 async def do_connect():
