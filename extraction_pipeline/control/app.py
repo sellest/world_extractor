@@ -11,6 +11,7 @@ Or directly: python -m extraction_pipeline.control.app
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import webbrowser
 from pathlib import Path
@@ -187,6 +188,18 @@ world_run = world_run_mod.shared(STATE_DIR)
 # The interface language, remembered between runs.
 UI_STATE = STATE_DIR / "ui.json"
 i18n.load(UI_STATE)
+
+
+def _ui_state() -> dict:
+    return json.loads(UI_STATE.read_text(encoding="utf-8")) if UI_STATE.is_file() else {}
+
+
+def do_dark() -> None:
+    """Light or dark theme, remembered next to the language."""
+    dark.toggle()
+    UI_STATE.parent.mkdir(parents=True, exist_ok=True)
+    UI_STATE.write_bytes(json.dumps({**_ui_state(), "dark": dark.value}, ensure_ascii=False).encode("utf-8"))
+
 # The name list + prompt built by step 2, held between building the
 # hand-off and saving the model's answer back.
 _ar_handoff: dict | None = None
@@ -395,24 +408,48 @@ def _path_input(
 
 # ---------------- UI ----------------
 
-# Capped and centered — without this the dashboard just stretches to fill
-# the browser window, which looks absurd on anything above ~1440p.
-with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
-    with ui.row().classes("w-full items-center gap-2"):
-        i18n.bind(ui.label(), "app.title").classes("text-2xl font-bold")
+# Material 3 baseline colours; the page and the top bar take the M3 surface
+# tones, light or dark.
+ui.colors(primary="#6750A4", secondary="#625B71", accent="#7D5260",
+          positive="#386A20", negative="#B3261E", warning="#8B5000", info="#0061A4")
+ui.button.default_props("unelevated no-caps")
+ui.card.default_props("flat bordered").default_classes("rounded-xl")
+ui.add_css("""
+:root { --wi-surface: #FEF7FF; --wi-on-surface: #1D1B20; --wi-bar: #F3EDF7; --wi-hover: rgba(103, 80, 164, 0.08) }
+body.body--dark { --wi-surface: #141218; --wi-on-surface: #E6E0E9; --wi-bar: #211F26; --wi-hover: rgba(208, 188, 255, 0.08) }
+body { background: var(--wi-surface) }
+.q-tab-panels { background: transparent }
+body.body--dark { --q-primary: #D0BCFF !important }
+.body--dark .q-btn.bg-primary .q-btn__content { color: #381E72 }
+.wi-toggle { box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.45); border-radius: 999px }
+.wi-toggle .q-btn.bg-transparent .q-btn__content { color: var(--wi-on-surface) }
+.q-header.wi-bar { background: var(--wi-bar); color: inherit }
+.wi-row:hover { background: var(--wi-hover) }
+""")
+dark = ui.dark_mode(_ui_state().get("dark", False))
+
+with ui.header(elevated=False).classes("wi-bar justify-center py-1"):
+    with ui.row().classes("w-full max-w-5xl items-center gap-1 px-4 flex-nowrap"):
+        ui.icon("travel_explore", color="primary").classes("text-3xl")
+        i18n.bind(ui.label(), "app.title").classes("text-xl font-medium")
         ui.space()
-        i18n.bind(ui.button(icon="public", on_click=lambda: show_screen("worlds")).props("flat"), "nav.worlds")
-        nav_world_button = ui.button(icon="map", on_click=lambda: show_screen("world")).props("flat no-caps")
+        i18n.bind(ui.button(icon="public", on_click=lambda: show_screen("worlds")).props("flat rounded"), "nav.worlds")
+        nav_world_button = ui.button(icon="map", on_click=lambda: show_screen("world")).props("flat rounded")
         nav_world_button.set_visibility(False)
-        i18n.bind(ui.button(icon="build", on_click=lambda: show_screen("dev")).props("flat"), "nav.dev")
+        i18n.bind(ui.button(icon="build", on_click=lambda: show_screen("dev")).props("flat rounded"), "nav.dev")
         language_select = ui.select(
             i18n.LANGUAGES, value=i18n.current(), on_change=lambda e: i18n.set_language(e.value, UI_STATE),
         ).props("dense borderless")
-        with ui.button(icon="settings", on_click=lambda: settings_dialog.open()).props("flat round"):
+        with ui.button(on_click=lambda: do_dark(), color=None).props("flat round")                 .bind_icon_from(dark, "value", lambda on: "light_mode" if on else "dark_mode"):
+            i18n.bind(ui.tooltip(), "nav.dark")
+        with ui.button(icon="settings", on_click=lambda: settings_dialog.open(), color=None).props("flat round"):
             i18n.bind(ui.tooltip(), "nav.settings")
-        with ui.button(icon="power_settings_new", on_click=lambda: do_quit()).props("flat round"):
+        with ui.button(icon="power_settings_new", on_click=lambda: do_quit(), color=None).props("flat round"):
             i18n.bind(ui.tooltip(), "nav.quit")
 
+# Capped and centered — without this the dashboard just stretches to fill
+# the browser window, which looks absurd on anything above ~1440p.
+with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
     with ui.dialog() as quit_dialog, ui.card().classes("w-full max-w-lg"):
         quit_title = ui.label("").classes("text-lg font-semibold")
         quit_text = ui.label("").classes("text-sm")
@@ -500,40 +537,44 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
         # ---------------- Worlds screen ----------------
         with ui.tab_panel("worlds"):
             with ui.row().classes("w-full items-center"):
-                i18n.bind(ui.label(), "worlds.title").classes("text-xl font-semibold")
+                i18n.bind(ui.label(), "worlds.title").classes("text-2xl")
                 ui.space()
-                i18n.bind(ui.button(icon="add", on_click=lambda: open_create_dialog()), "worlds.create")
+                i18n.bind(ui.button(icon="add", on_click=lambda: open_create_dialog()).props("rounded"),
+                          "worlds.create")
             world_cards = ui.column().classes("w-full gap-2")
 
         # ---------------- World screen ----------------
         with ui.tab_panel("world"):
-            ws_none_label = i18n.bind(ui.label(), "world.none")
+            with ui.column().classes("w-full items-center gap-2 py-12 opacity-60") as ws_none_label:
+                ui.icon("map").classes("text-6xl")
+                i18n.bind(ui.label(), "world.none").classes("text-base text-center")
             with ui.column().classes("w-full gap-4") as ws_body:
                 with ui.card().classes("w-full"):
                     with ui.row().classes("w-full items-start"):
                         with ui.column().classes("gap-0 grow"):
-                            ws_title = ui.label("").classes("text-xl font-semibold")
-                            ws_info = ui.column().classes("gap-0")
+                            ws_title = ui.label("").classes("text-2xl")
+                            ws_info = ui.column().classes("gap-0 text-sm opacity-70")
                         with ui.column().classes("gap-2 items-stretch"):
                             i18n.bind(ui.button(icon="category", on_click=lambda: show_screen("entities"))
-                                      .props("outline"), "world.types_entities")
+                                      .props("outline rounded"), "world.types_entities")
                             i18n.bind(ui.button(icon="folder", on_click=lambda: open_edit_dialog())
-                                      .props("outline"), "edit.open")
+                                      .props("flat rounded"), "edit.open")
                 with ui.card().classes("w-full"):
-                    i18n.bind(ui.label(), "notes.title").classes("text-lg font-semibold")
-                    i18n.bind(ui.label(), "notes.hint").classes("text-xs")
+                    i18n.bind(ui.label(), "notes.title").classes("text-lg font-medium")
+                    i18n.bind(ui.label(), "notes.hint").classes("text-sm opacity-70")
                     ws_tree = ui.column().classes("w-full gap-0 max-h-96 overflow-auto")
                     ws_tree_summary = ui.label("").classes("text-sm font-medium")
                     with ui.row().classes("items-center"):
+                        ws_update_button = ui.button(icon="public", on_click=lambda: do_world_update(from_screen=True)) \
+                            .props("rounded")
                         ws_estimate_button = i18n.bind(
-                            ui.button(icon="calculate", on_click=lambda: do_world_estimate()).props("outline"),
+                            ui.button(icon="calculate", on_click=lambda: do_world_estimate()).props("outline rounded"),
                             "world.estimate")
-                        ws_update_button = ui.button(icon="public", on_click=lambda: do_world_update(from_screen=True))
-                        ws_stop_button = ui.button(on_click=lambda: do_world_stop()).props("flat")
+                        ws_stop_button = ui.button(on_click=lambda: do_world_stop()).props("flat rounded color=negative")
                     ws_estimate_label = ui.label("").classes("text-sm")
                     ws_ready_label = ui.label("").classes("text-sm")
                     ws_status_label = ui.label("")
-                    ws_progress = ui.linear_progress(value=0, show_value=False).classes("w-full")
+                    ws_progress = ui.linear_progress(value=0, show_value=False).classes("w-full").props("rounded")
                     ws_summary_label = ui.label("").classes("text-sm whitespace-pre-line")
 
         # ---------------- Types and Entities screen ----------------
@@ -2354,16 +2395,30 @@ def render_worlds() -> None:
     registered = world_registry.load_registry()
     with world_cards:
         if not registered:
-            ui.label(t("worlds.empty")).classes("text-sm italic")
+            _empty_state("travel_explore", t("worlds.empty"))
         for name in sorted(registered):
             overview = manage.world_overview(name)
-            with ui.card().classes("w-full"):
-                with ui.row().classes("w-full items-center"):
-                    with ui.column().classes("gap-0 grow"):
-                        ui.label(name).classes("text-lg font-semibold")
-                        for line in sc.overview_lines(overview):
-                            ui.label(line).classes("text-sm")
-                    ui.button(t("worlds.open"), on_click=lambda n=name: open_world(n))
+            text, color = sc.world_chip(overview)
+            with ui.card().classes("w-full cursor-pointer wi-row").on("click", lambda n=name: open_world(n)):
+                with ui.row().classes("w-full items-center gap-4 flex-nowrap"):
+                    ui.icon("public", color="primary").classes("text-4xl")
+                    with ui.column().classes("gap-1 grow"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.label(name).classes("text-lg font-medium")
+                            ui.chip(text, color=color, text_color="white").props("dense square")
+                        with ui.row().classes("items-center gap-4 text-sm opacity-70"):
+                            for icon, line in sc.overview_stats(overview):
+                                with ui.row().classes("items-center gap-1"):
+                                    ui.icon(icon)
+                                    ui.label(line)
+                    # The click reaches the card, which opens the world.
+                    ui.button(t("worlds.open")).props("flat rounded icon-right=arrow_forward")
+
+
+def _empty_state(icon: str, text: str) -> None:
+    with ui.column().classes("w-full items-center gap-2 py-12 opacity-60"):
+        ui.icon(icon).classes("text-6xl")
+        ui.label(text).classes("text-base text-center")
 
 
 def open_create_dialog() -> None:
@@ -2428,10 +2483,10 @@ def render_world_screen() -> None:
     with ws_info:
         for line in ([t("world.notes", path=overview["notes"]), t("world.data", path=overview["data"])]
                      if overview["notes"] else []) + sc.overview_lines(overview):
-            ui.label(line).classes("text-sm break-all")
+            ui.label(line).classes("break-all")
         if overview.get("sources"):
             ui.label(t("world.sources", sources=", ".join(f"{path} ({layer})" for path, layer in overview["sources"]))) \
-                .classes("text-sm break-all")
+                .classes("break-all")
     render_notes_tree()
     ws_estimate_label.set_text("")
     _refresh_readiness()
@@ -2455,7 +2510,7 @@ def render_notes_tree() -> None:
         return
     with ws_tree:
         if not tree["total"]:
-            ui.label(t("notes.empty")).classes("text-sm italic")
+            _empty_state("description", t("notes.empty"))
         else:
             ui.checkbox(t("notes.all"), value=_tick(tree), on_change=lambda e: do_tick("", bool(e.value))) \
                 .props("dense")
@@ -2472,20 +2527,23 @@ def _tree_rows(node: dict, depth: int) -> None:
     for folder in node["folders"]:
         path = folder["path"]
         is_open = path in _tree_open
-        with ui.row().classes("w-full items-center gap-1 flex-nowrap").style(f"padding-left: {depth * 20}px"):
+        with ui.row().classes("w-full items-center gap-1 flex-nowrap rounded-lg wi-row pr-2") \
+                .style(f"padding-left: {depth * 20}px"):
             ui.button(icon="expand_more" if is_open else "chevron_right", on_click=lambda p=path: _toggle_open(p)) \
                 .props("flat dense round size=sm")
             ui.checkbox(value=_tick(folder), on_change=lambda e, p=path: do_tick(p, bool(e.value))).props("dense")
-            ui.icon("folder", color="grey")
+            ui.icon("folder_open" if is_open else "folder", color="primary")
             ui.label(folder["name"]).classes("grow")
-            ui.label(f"{folder['selected']} / {folder['total']}").classes("text-xs text-grey")
+            ui.label(f"{folder['selected']} / {folder['total']}").classes("text-xs opacity-60")
             ui.toggle({layers.CANON: t("notes.canon"), layers.ACCOUNT: t("notes.account")},
                       value=folder["layer"] if folder["layer"] in (layers.CANON, layers.ACCOUNT) else None,
-                      on_change=lambda e, p=path: do_folder_layer(p, e.value)).props("dense no-caps size=sm")
+                      on_change=lambda e, p=path: do_folder_layer(p, e.value)).classes("wi-toggle") \
+                .props("dense no-caps rounded unelevated size=sm toggle-color=primary color=transparent")
         if is_open:
             _tree_rows(folder, depth + 1)
     for note in node["notes"]:
-        with ui.row().classes("w-full items-center flex-nowrap").style(f"padding-left: {depth * 20 + 32}px"):
+        with ui.row().classes("w-full items-center flex-nowrap rounded-lg wi-row") \
+                .style(f"padding-left: {depth * 20 + 32}px"):
             ui.checkbox(note["name"], value=note["selected"],
                         on_change=lambda e, p=note["path"]: do_tick(p, bool(e.value))).props("dense")
 
