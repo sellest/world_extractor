@@ -38,6 +38,7 @@ from mcp.server.fastmcp import FastMCP
 
 from extraction_pipeline.layers import ALL_LAYERS
 
+from . import corrections
 from . import lore_wiki as lw
 from . import note_context as nc
 from . import worlds as registry
@@ -435,6 +436,128 @@ def unexecuted(world: str | None = None, entity: str | None = None, entity_id: i
     return render.render_unexecuted(
         q.unexecuted(_connect(world), entity=entity, entity_id=entity_id, limit=limit, offset=offset), entity
     )
+
+
+# ---------------- corrections: the only tools that write ----------------
+#
+# Each one saves a correction to corrections.json next to the world's
+# world.db and applies it to world.db at once. Every rebuild applies the file
+# again, so a correction outlives re-extraction (world_index.corrections).
+
+
+def _db_path(world: str | None) -> tuple[sqlite3.Connection, Path]:
+    conn = _connect(world)
+    return conn, _resolve_worlds()[_active_world].resolve()
+
+
+def _entity_target(conn: sqlite3.Connection, name: str | None, id: int | None, kind: str | None) -> dict | str:
+    """The correction target for one entity, or text saying why there isn't
+    exactly one."""
+    candidates = q._resolve(conn, name, id, kind, None)
+    if not candidates:
+        return f"no entity {name or id!r}" + (f" of kind {kind!r}" if kind else "")
+    if len(candidates) > 1:
+        return render.render_who(q._ambiguous(conn, candidates), name) + \
+            "\n\nAmbiguous: call again with id (or kind) to pick one."
+    return corrections.entity_target(conn, candidates[0]["id"])
+
+
+def _record(world: str | None, correction: dict) -> str:
+    try:
+        status = corrections.record(_db_path(world)[1], correction)
+    except ValueError as e:
+        return f"not saved: {e}"
+    return f"saved correction #{status['id']}: {status['summary']}"
+
+
+def _record_for_entity(world, name, id, kind, correction: dict) -> str:
+    conn, _ = _db_path(world)
+    if kind and (error := _bad_enum(None, kind, world)):
+        return error
+    target = _entity_target(conn, name, id, kind)
+    if isinstance(target, str):
+        return target
+    return _record(world, {**correction, "entity": target})
+
+
+@mcp.tool()
+def delete_fact(fact_id: int, world: str | None = None) -> str:
+    """Correction: remove a wrong fact (the #f id shown next to it). Only
+    when the user says the fact is wrong — never on your own judgement. The
+    fact stays removed after re-extraction as long as the same quote comes
+    back."""
+    conn, _ = _db_path(world)
+    try:
+        target = corrections.fact_target(conn, fact_id)
+    except ValueError as e:
+        return str(e)
+    return _record(world, {"op": "delete_fact", "fact": target})
+
+
+@mcp.tool()
+def add_fact(text: str, name: str | None = None, id: int | None = None, kind: str | None = None,
+             layer: str = "canon", world: str | None = None) -> str:
+    """Correction: record something the user states about an entity that the
+    notes don't say. It is stored as the user's own words, never as a quote
+    from a note."""
+    return _record_for_entity(world, name, id, kind, {"op": "add_fact", "text": text, "layer": layer})
+
+
+@mcp.tool()
+def set_field(field: str, value: str | None, name: str | None = None, id: int | None = None,
+              kind: str | None = None, world: str | None = None) -> str:
+    """Correction: replace every value of one observation field (role, type,
+    leader, ...) with `value`; an empty value clears the field."""
+    return _record_for_entity(world, name, id, kind, {"op": "set_field", "field": field, "value": value})
+
+
+@mcp.tool()
+def rename_entity(new_name: str, name: str | None = None, id: int | None = None, kind: str | None = None,
+                  world: str | None = None) -> str:
+    """Correction: change the name an entity is shown under. Its old names
+    still find it."""
+    return _record_for_entity(world, name, id, kind, {"op": "rename", "name": new_name})
+
+
+@mcp.tool()
+def change_kind(new_kind: str, name: str | None = None, id: int | None = None, kind: str | None = None,
+                world: str | None = None) -> str:
+    """Correction: the entity is of another kind (e.g. a faction extracted as
+    a character)."""
+    return _record_for_entity(world, name, id, kind, {"op": "set_kind", "kind": new_kind})
+
+
+@mcp.tool()
+def delete_entity(name: str | None = None, id: int | None = None, kind: str | None = None,
+                  world: str | None = None) -> str:
+    """Correction: remove an entity that isn't real (an extraction mistake),
+    with its facts and relations. Confirm with the user first."""
+    return _record_for_entity(world, name, id, kind, {"op": "delete_entity"})
+
+
+@mcp.tool()
+def list_corrections(world: str | None = None) -> str:
+    """Every saved correction and whether it still applies. 'orphaned' means
+    re-extraction changed the notes' data so the correction no longer matches
+    anything: tell the user, who can make it again or undo it."""
+    conn, path = _db_path(world)
+    rows = corrections.statuses(conn, path)
+    if not rows:
+        return "no corrections"
+    return "\n".join(
+        f"- #{r['id']} [{r['status']}] {r['summary']}" + (f" — {r['problem']}" if r["problem"] else "")
+        for r in rows)
+
+
+@mcp.tool()
+def undo_correction(correction_id: int, world: str | None = None) -> str:
+    """Remove a saved correction. world.db keeps what it changed until the
+    next rebuild."""
+    try:
+        removed = corrections.remove(_db_path(world)[1], correction_id)
+    except ValueError as e:
+        return str(e)
+    return f"removed correction #{removed['id']}: {removed['summary']} (takes effect at the next rebuild)"
 
 
 def main() -> None:

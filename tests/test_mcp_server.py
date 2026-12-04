@@ -48,6 +48,9 @@ TOOLS = [
     "note_context", "read_note", "neighbors",
     "lore_search", "lore_page",   # published lore, not this world — no world= arg
     "unexecuted",
+    # corrections: the only tools that write
+    "delete_fact", "add_fact", "set_field", "rename_entity", "change_kind", "delete_entity",
+    "list_corrections", "undo_correction",
 ]
 
 

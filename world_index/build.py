@@ -36,6 +36,7 @@ from extraction_pipeline.entity_types import EntityType
 from extraction_pipeline.layers import EXTRACTABLE_LAYERS
 from extraction_pipeline.cache import _replace_with_retry
 
+from . import corrections as corrections_file
 from .db import create_schema
 
 # A rebuild always replaces world.db wholesale, and it's easy to aim at
@@ -410,7 +411,7 @@ def _load_relationships(conn: sqlite3.Connection, notes_seen: set[str], result_d
     return count
 
 
-def build(conn: sqlite3.Connection, sources: list[tuple[Path, str]]) -> dict:
+def build(conn: sqlite3.Connection, sources: list[tuple[Path, str]], corrections: list[dict] | None = None) -> dict:
     """Builds the whole database from any number of result/ folders, each
     declaring the layer its notes belong to (a folder whose own
     note_layers.json says otherwise wins, per note).
@@ -463,6 +464,8 @@ def build(conn: sqlite3.Connection, sources: list[tuple[Path, str]]) -> dict:
     conn.execute(
         "INSERT INTO facts_fts (rowid, quote) SELECT id, quote FROM facts"
     )
+    # Last, so a correction sees every source folder's entities and facts.
+    report["corrections"] = corrections_file.apply_all(conn, corrections or [])
 
     row_counts = {
         table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
@@ -532,7 +535,7 @@ def main() -> None:
         conn = sqlite3.connect(tmp_name)
         conn.execute("PRAGMA foreign_keys = ON")
         try:
-            report = build(conn, sources)
+            report = build(conn, sources, corrections_file.load(corrections_file.path_for(args.out)))
         finally:
             conn.close()
         # only once the new database is known-good, so a failed build never
@@ -549,6 +552,12 @@ def main() -> None:
     print(f"row counts: {report['row_counts']}")
     for entry in report["sources"]:
         print(f"{entry['path']} [{entry['layer']}]: {entry['counts']}")
+    applied = [c for c in report["corrections"] if c["status"] == "applied"]
+    orphaned = [c for c in report["corrections"] if c["status"] == "orphaned"]
+    if report["corrections"]:
+        print(f"corrections: {len(applied)} applied, {len(orphaned)} no longer match anything")
+    for c in orphaned:
+        print(f"  #{c['id']} {c['summary']} — {c['problem']}")
     singletons = report["created_singletons"]
     if singletons:
         print(f"{len(singletons)} name(s) referenced but never extracted as their own character "

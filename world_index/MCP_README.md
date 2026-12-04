@@ -4,7 +4,8 @@ Exposes the eight world queries (`who`, `facts`, `search`, `related`,
 `threads`, `timeline`, `where`, `unexecuted`), the three source-checking
 tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
 without already knowing a name), `list_worlds`/`select_world`, and two
-published-lore lookups (`lore_search`, `lore_page`) as MCP tools so the
+published-lore lookups (`lore_search`, `lore_page`), and the correction tools
+(see "Corrections" below) as MCP tools so the
 **Claude Desktop or ChatGPT desktop** — plain chat, no terminal — can answer world
 questions.
 
@@ -258,10 +259,34 @@ they are a *different source*, not another index query. A question about this
 campaign is answered from the index even when the wiki has an article on the
 same name, and an answer that draws on both says which part came from where.
 
+## Corrections
+
+The only tools that change a world. Ask in plain words ("that fact is wrong",
+"Mira is a merchant, not a priestess") and the model calls one of:
+
+| Tool | Does |
+|---|---|
+| `delete_fact` | removes a wrong fact (by its `#f` id) |
+| `add_fact` | records something the notes don't say, as the user's own words |
+| `set_field` | replaces an observation such as `role` or `type` |
+| `rename_entity` | changes the name an entity is shown under; old names still find it |
+| `change_kind` | makes it another kind, e.g. a faction extracted as a character |
+| `delete_entity` | removes an entity that isn't real, with its facts and relations |
+| `list_corrections` | lists them, and which no longer match anything |
+| `undo_correction` | removes one (world.db keeps its effect until the next rebuild) |
+
+Each correction is saved to `corrections.json` next to the world's `world.db`
+and applied to world.db at once. Every rebuild applies the file again, so a
+correction outlives re-extraction. It names its target by kind and name, or
+by note and quote — not by database id, which changes on every build. When
+re-extraction changes the data so a correction matches nothing, the build
+prints it and `list_corrections` shows it as `orphaned`; it is never dropped
+silently.
+
 ## Notes
 
-- Each world's database is opened **read-only**, once per server process,
-  and the connection reused for the rest of that process's life.
+- Each world's database is read through a read-only snapshot, refreshed when
+  the file changes. The correction tools write to the file itself.
 - Staleness (a source note changed since the last build) is checked the first
   time each world is connected to; the warning goes to the server's
   stderr, which the app shows as a server log. A stale answer is still

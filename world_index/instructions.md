@@ -120,3 +120,14 @@ independently of the selected world's database. Label their results as published
 lore and preserve returned source links. They do not establish campaign canon.
 When published lore differs from this world's canon notes, the campaign notes
 take precedence for questions about that world.
+
+## Corrections
+
+The correction tools (`delete_fact`, `add_fact`, `set_field`, `rename_entity`,
+`change_kind`, `delete_entity`) are the only ones that change a world. Use them
+only when the user asks to fix something, never to tidy data on your own
+judgement, and confirm before deleting an entity. A correction is saved next to
+the world's database and applied again after every rebuild, so it survives
+re-extraction. `list_corrections` shows which ones still match; report an
+`orphaned` one to the user rather than silently remaking it. A fact added by
+hand is the user's statement, not a quote: never cite it as coming from a note.
