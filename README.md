@@ -47,6 +47,10 @@ its local installation are described in the [MCP guide](world_index/MCP_README.m
 
 ## Getting started
 
+An AI agent (Claude Code, Codex, ...) can do all of this for you: point it at
+[SETUP.md](SETUP.md), which walks it through installing, connecting your notes,
+saving your API key, building a world and connecting a chat app.
+
 ### What you need
 
 - **Windows or macOS.**
