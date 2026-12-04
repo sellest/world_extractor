@@ -7,7 +7,7 @@ import pytest
 from world_index.db import create_schema
 from extraction_pipeline import alias_merge as am
 from extraction_pipeline.config import Settings
-from extraction_pipeline.ollama_client import FakeOllamaClient
+from extraction_pipeline.providers import FakeClient
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
@@ -15,7 +15,7 @@ PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 def make_settings(tmp_path: Path) -> Settings:
     return Settings.model_validate(dict(
         vault_path=tmp_path, output_path=tmp_path,
-        model="qwen3:32b", num_predict=512, prompts_dir=PROMPTS_DIR,
+        model="test-model", prompts_dir=PROMPTS_DIR,
     ))
 
 
@@ -79,7 +79,7 @@ def test_propose_match_returns_the_models_decision(tmp_path):
         "matches_existing": True, "matched_canonical_name": "Baron Vex",
         "confidence": "high", "reasoning": "clear nickname",
     })
-    client = FakeOllamaClient([response])
+    client = FakeClient([response])
 
     result = am.propose_match("Baron Veks", candidates, make_settings(tmp_path), client)
 
@@ -93,14 +93,14 @@ def test_propose_match_rejects_a_hallucinated_match_name(tmp_path):
         "matches_existing": True, "matched_canonical_name": "Someone Else",
         "confidence": "high", "reasoning": "??",
     })
-    client = FakeOllamaClient([response])
+    client = FakeClient([response])
 
     with pytest.raises(RuntimeError, match="wasn't one of the candidates"):
         am.propose_match("Baron Veks", candidates, make_settings(tmp_path), client)
 
 
 def test_propose_match_raises_after_exhausting_retries_on_bad_structure(tmp_path):
-    client = FakeOllamaClient(["not json"] * 3)
+    client = FakeClient(["not json"] * 3)
     with pytest.raises(RuntimeError, match="failed after retries"):
         am.propose_match("Baron Veks", [am.KnownEntity("Baron Vex", ["Baron Vex"])], make_settings(tmp_path), client)
 
@@ -113,7 +113,7 @@ def test_check_names_covers_already_known_no_candidates_and_proposed(tmp_path):
         "matches_existing": True, "matched_canonical_name": "Baron Vex",
         "confidence": "high", "reasoning": "nickname",
     })
-    client = FakeOllamaClient([response])
+    client = FakeClient([response])
 
     results = am.check_names(
         ["Vex", "Some Unrelated Place", "Baron Veks"], db_path, make_settings(tmp_path), client,
@@ -131,7 +131,7 @@ def test_check_names_skips_blank_lines(tmp_path):
     db_path = make_db(tmp_path, [("Baron Vex", [])])
     progress = []
     results = am.check_names(
-        ["", "  ", "Baron Vex"], db_path, make_settings(tmp_path), FakeOllamaClient([]),
+        ["", "  ", "Baron Vex"], db_path, make_settings(tmp_path), FakeClient([]),
         on_progress=lambda *tick: progress.append(tick),
     )
     assert len(results) == 1
@@ -141,7 +141,7 @@ def test_check_names_skips_blank_lines(tmp_path):
 
 def test_check_names_surfaces_a_failed_proposal_as_an_error_row(tmp_path):
     db_path = make_db(tmp_path, [("Baron Vex", [])])
-    client = FakeOllamaClient(["not json"] * 3)
+    client = FakeClient(["not json"] * 3)
     results = am.check_names(["Baron Veks"], db_path, make_settings(tmp_path), client)
     assert results[0]["status"] == "error"
     assert "failed after retries" in results[0]["error"]

@@ -18,8 +18,6 @@ compare names with an existing database before combining.
   over a saved key. Extraction and automatic grouping incur API charges.
 - Select a model your account can use. The provider receives selected note
   content for extraction and extracted names for grouping.
-- **Ollama is optional.** For local extraction, install and start Ollama and
-  pull your chosen model. No Ollama server or GPU is needed for API extraction.
 - Choose your Markdown notes folder and an output folder. Notes are read;
   generated data is written to the output folder. Keep output separate from
   source notes; the current output folder is automatically excluded.
@@ -55,7 +53,7 @@ CLI can extract threads too. Relationships depend on characters and run last.
 python -m extraction_pipeline.cli --vault "<notes folder>" --out "<output folder>" --provider openai --model "<model ID>"
 ```
 
-Use `--provider anthropic` for Claude or `--provider ollama` for local extraction.
+Use `--provider anthropic` for Claude.
 Useful flags:
 
 - `--only "chapters/*"`: select vault-relative globs; repeat to include several.

@@ -37,53 +37,29 @@ class Settings(BaseModel):
     # in the database.
     layer: str = "canon"
 
-    # Where `model` runs. "ollama" is local; "anthropic" and "openai" are
-    # frontier APIs reached with a key (see api_keys.py). A separate field
-    # rather than a prefix on `model`: Ollama tags already contain ":" and
-    # "/", so "anthropic:claude-opus-5" couldn't be told apart from a tag.
-    provider: str = "ollama"
-    model: str = "qwen3:32b"
-    ollama_base_url: str = "http://localhost:11434"
-
-    num_ctx: int = 32768
-    context_reserve_tokens: int = 4096
-    chars_per_token_estimate: float = 3.5
-
-    num_predict: int = 2048
-    keep_alive: str = "30m"
-    seed: int = 42
-    temperature: float = 0.0
-    repeat_penalty: float = 1.1
+    # Which API answers: "anthropic" or "openai", reached with a key (see
+    # api_keys.py).
+    provider: str = "openai"
+    model: str = "gpt-6-luna"
 
     concurrency: int = 1
     min_note_chars: int = 200
 
-    # Hard cap on one chunk's content, in characters, overriding the num_ctx
-    # derivation below. What limits a chunk is not how much the model can
-    # READ: it's how much it will bother to report from one call. Measured on
-    # the real vault, fact density falls from ~287 chars/fact at 1-2.5k-char
-    # chunks to ~717 at 10-20k, and a long chunk can also blow the output
-    # token cap outright and lose the whole unit. None keeps the old
-    # context-derived behaviour.
-    max_chunk_chars: int | None = None
+    # Chunk size, in characters. What limits a chunk is not how much the
+    # model can READ: it's how much it will bother to report from one call.
+    # Measured on the real vault, fact density falls from ~287 chars/fact at
+    # 1-2.5k-char chunks to ~717 at 10-20k, and a long chunk can also blow
+    # the output token cap outright and lose the whole unit. Part of the
+    # cache key: changing it re-extracts everything.
+    max_chunk_chars: int = 2500
 
     schemas: list[str] = Field(default_factory=lambda: ["characters", "locations", "events", "threads"])
     prompts_dir: Path = Path("prompts")
 
     @property
     def chunk_budget_chars(self) -> int:
-        """Content budget for one chunk, in characters (R3.1, R4.1).
-
-        There's no local tokenizer for qwen3, so this estimates from
-        num_ctx minus a reserve for the prompt template, JSON schema, and
-        generated output, using a conservative chars-per-token ratio
-        rather than an exact count.
-        """
-        budget_tokens = self.num_ctx - self.context_reserve_tokens
-        derived = int(budget_tokens * self.chars_per_token_estimate)
-        # max_chunk_chars only ever tightens: a value above what the context
-        # actually fits would truncate the prompt instead of the output.
-        return min(derived, self.max_chunk_chars) if self.max_chunk_chars else derived
+        """Content budget for one chunk, in characters (R3.1)."""
+        return self.max_chunk_chars
 
 
 def load_settings(config_path: Path, **overrides) -> Settings:

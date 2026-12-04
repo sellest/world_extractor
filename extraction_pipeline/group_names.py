@@ -25,22 +25,26 @@ from pathlib import Path
 from .cache import atomic_write_json
 from .config import default_config_path, load_settings
 from .list_names import collect_names
-from . import api_keys
 from .providers import ProviderConfigError, make_client
 from .prompt_loader import load_prompt
 from .retry import call_with_retry
-from .runner import _model_options
 from .schemas.name_groups import NameGroupingResult
 
 
 FRONTIER_GROUPING_MODELS = {"openai": "gpt-6-sol", "anthropic": "claude-opus-5"}
 
+# Output budget for one grouping call. The call has to echo back every input
+# name across its groups, so it needs far more room than one chunk's
+# extraction does.
+GROUPING_MAX_TOKENS = 24000
+# A rough size estimate for the output budget; no local tokenizer is needed
+# for something this coarse.
+CHARS_PER_TOKEN = 3.5
+
 
 def grouping_provider(settings) -> str | None:
-    """Use the extraction provider, or an available API key for local users."""
-    if settings.provider in FRONTIER_GROUPING_MODELS:
-        return settings.provider
-    return next((p for p in ("anthropic", "openai") if api_keys.key_for(p)), None)
+    """The extraction provider, which groups with its own frontier model."""
+    return settings.provider if settings.provider in FRONTIER_GROUPING_MODELS else None
 
 
 def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
@@ -62,18 +66,16 @@ def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
             return {**previous, "reused": True}
 
     # Each name may need its own JSON group, plus room for model reasoning.
-    # These API limits belong to the grouping model, not Ollama's num_ctx.
-    output_budget = max(24000, math.ceil(sum(len(n) for n in names) / settings.chars_per_token_estimate * 2)
+    output_budget = max(GROUPING_MAX_TOKENS, math.ceil(sum(len(n) for n in names) / CHARS_PER_TOKEN * 2)
                         + 20 * len(names) + 8192)
     if output_budget > 128000:
         raise ValueError("The name list is too large for one grouping response; use the manual hand-off.")
     grouping_settings = settings.model_copy(update={
         "provider": provider, "model": FRONTIER_GROUPING_MODELS[provider],
-        "num_ctx": 1000000, "num_predict": output_budget,
     })
     if names:
         client = make_client(grouping_settings, timeout=1800.0)
-        report = group_names(names, grouping_settings, client)
+        report = group_names(names, grouping_settings, client, max_tokens=output_budget)
     else:
         report = {
             "model": grouping_settings.model, "prompt_version": version,
@@ -106,7 +108,7 @@ def clean_groups(names: list[str], result: NameGroupingResult, missing: list[str
     duplicate placement, and appends any name the model dropped as its own
     singleton group. Shared by the automated path here and the manual
     frontier-model hand-off in alias_review.py, so a pasted-back result is
-    cleaned up identically to an Ollama-generated one."""
+    cleaned up identically to an automatically generated one."""
     groups = []
     claimed: set[str] = set()  # first group to claim a name wins; later claims are dropped, not kept
     for group in result.groups:
@@ -123,21 +125,9 @@ def clean_groups(names: list[str], result: NameGroupingResult, missing: list[str
     return groups
 
 
-def group_names(names: list[str], settings, client) -> dict:
+def group_names(names: list[str], settings, client, max_tokens: int = GROUPING_MAX_TOKENS) -> dict:
     prompt_version, prompt_body = load_prompt(settings.prompts_dir / "name_grouping.md")
     prompt = prompt_body.replace("{{names}}", "\n".join(f"- {n}" for n in names))
-
-    # The model has to echo back every input name across its groups —
-    # a truncated output here isn't a retryable fluke, it's a hard cap
-    # that'll fail identically every time. Catch it before spending a
-    # long call on it, not after.
-    estimated_prompt_tokens = len(prompt) / settings.chars_per_token_estimate
-    if estimated_prompt_tokens + settings.num_predict > settings.num_ctx:
-        raise ValueError(
-            f"prompt (~{estimated_prompt_tokens:.0f} tokens) + num_predict ({settings.num_predict}) "
-            f"would exceed num_ctx ({settings.num_ctx}) for {len(names)} names — output would be "
-            "truncated mid-JSON. Raise num_ctx or num_predict, or shrink the name list."
-        )
 
     call = call_with_retry(
         client=client,
@@ -145,8 +135,7 @@ def group_names(names: list[str], settings, client) -> dict:
         base_prompt=prompt,
         format_schema=NameGroupingResult.model_json_schema(),
         result_model=NameGroupingResult,
-        options=_model_options(settings),
-        keep_alive=settings.keep_alive,
+        max_tokens=max_tokens,
     )
     if call.result is None:
         raise RuntimeError(f"name grouping failed after retries; raw response: {call.raw_response}")
@@ -180,20 +169,12 @@ def main() -> None:
     overrides = {}
     if args.model:
         overrides["model"] = args.model
-    # config.yaml's num_predict (8192) is sized for a single note's worth of
-    # extracted entities — this call has to echo back EVERY input name
-    # across all its groups, which for a whole-vault-sized name list badly
-    # overruns that cap and truncates the JSON mid-output. Room to raise it
-    # is checked against num_ctx right below, since num_ctx has to cover
-    # this (large) prompt plus the output together.
-    overrides["num_predict"] = 24000
     settings = load_settings(args.config, **overrides)
 
     names = sorted(collect_names(args.root))
     # A single call over a whole corpus's worth of names is a much bigger
-    # ask than the per-chunk extraction calls RealOllamaClient's default
-    # 300s timeout was tuned for (those have topped out around 115s) — 136
-    # names alone timed out at 300s, so give this one much more room.
+    # ask than a per-chunk extraction call — 136 names alone once timed out
+    # at 300s, so give this one much more room.
     client = make_client(settings, timeout=1800.0)
     report = group_names(names, settings, client)
     atomic_write_json(args.out, report)

@@ -23,7 +23,6 @@ from extraction_pipeline.schemas.alias_match import AliasMatchResult
 
 SCHEMA = {"type": "object", "properties": {"x": {"type": "string"}},
           "required": ["x"], "additionalProperties": False, "title": "Thing"}
-OLLAMA_OPTIONS = {"temperature": 0.0, "seed": 42, "num_ctx": 32768, "num_predict": 8192, "repeat_penalty": 1.1}
 
 
 def _http_error(cls, status: int):
@@ -59,31 +58,23 @@ def _claude_reply(text='{"x": "ok"}', stop_reason="end_turn", thinking=True):
 
 def test_claude_returns_the_text_block_after_any_thinking():
     fake = FakeAnthropic(_claude_reply('{"x": "ok"}'))
-    out = AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
+    out = AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
     assert out == '{"x": "ok"}'
 
 
 def test_claude_request_uses_structured_output_and_no_sampling_params():
-    # Current Claude models reject temperature/top_p with a 400, and our
-    # config carries Ollama's sampling options on every call.
+    # Current Claude models reject temperature/top_p with a 400.
     fake = FakeAnthropic(_claude_reply())
-    AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
+    AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
     sent = fake.calls[0]
     assert sent["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA}}
     for dropped in ("temperature", "seed", "num_ctx", "repeat_penalty", "top_p", "options"):
         assert dropped not in sent
 
 
-def test_claude_token_ceiling_never_drops_below_the_api_floor():
-    # Thinking spends from max_tokens, so Ollama's 8192 would truncate.
+def test_claude_sends_the_requested_ceiling():
     fake = FakeAnthropic(_claude_reply())
-    AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
-    assert fake.calls[0]["max_tokens"] == API_MAX_TOKENS
-
-
-def test_claude_honours_a_larger_requested_ceiling():
-    fake = FakeAnthropic(_claude_reply())
-    AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, {"num_predict": 24000}, "30m")
+    AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, 24000)
     assert fake.calls[0]["max_tokens"] == 24000
 
 
@@ -91,8 +82,8 @@ def test_refusal_fallback_is_sent_only_for_models_that_support_it():
     fake = FakeAnthropic(_claude_reply())
     client = AnthropicClient("k", sdk_client=fake)
 
-    client.generate("claude-opus-5", "p", SCHEMA, {}, "30m")
-    client.generate("claude-sonnet-5", "p", SCHEMA, {}, "30m")
+    client.generate("claude-opus-5", "p", SCHEMA, API_MAX_TOKENS)
+    client.generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
 
     assert fake.calls[0]["fallbacks"] == "default"
     assert fake.calls[0]["betas"] == ["server-side-fallback-2026-07-01"]
@@ -103,7 +94,7 @@ def test_refusal_fallback_is_sent_only_for_models_that_support_it():
 def test_an_unusable_claude_response_is_rejected_not_returned(stop_reason, reason):
     fake = FakeAnthropic(_claude_reply(stop_reason=stop_reason))
     with pytest.raises(CallRejected, match=reason):
-        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, {}, "30m")
+        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
 
 
 @pytest.mark.parametrize("error_cls, status", [
@@ -112,7 +103,7 @@ def test_an_unusable_claude_response_is_rejected_not_returned(stop_reason, reaso
 def test_a_bad_claude_key_or_model_is_a_configuration_error(error_cls, status):
     fake = FakeAnthropic(raises=_http_error(error_cls, status))
     with pytest.raises(ProviderConfigError):
-        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, {}, "30m")
+        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
 
 
 # ---------------- OpenAI ----------------
@@ -136,14 +127,14 @@ def _openai_reply(content='{"x": "ok"}', finish_reason="stop", refusal=None):
 
 def test_openai_returns_the_message_content():
     fake = FakeOpenAI(_openai_reply('{"x": "ok"}'))
-    assert OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, OLLAMA_OPTIONS, "30m") == '{"x": "ok"}'
+    assert OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS) == '{"x": "ok"}'
 
 
 def test_openai_request_uses_non_strict_json_schema():
     # Strict mode requires every property to be required; ours have
     # optional fields, so strict would reject the schema outright.
     fake = FakeOpenAI(_openai_reply())
-    OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
+    OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS)
     fmt = fake.calls[0]["response_format"]
     assert fmt["type"] == "json_schema"
     assert fmt["json_schema"]["schema"] == SCHEMA
@@ -155,16 +146,16 @@ def test_openai_request_uses_non_strict_json_schema():
 def test_openai_refusal_and_truncation_are_rejected():
     with pytest.raises(CallRejected, match="declined"):
         OpenAIClient("k", sdk_client=FakeOpenAI(_openai_reply(content=None, refusal="no"))).generate(
-            "gpt-x", "p", SCHEMA, {}, "30m")
+            "gpt-x", "p", SCHEMA, API_MAX_TOKENS)
     with pytest.raises(CallRejected, match="cut off"):
         OpenAIClient("k", sdk_client=FakeOpenAI(_openai_reply(finish_reason="length"))).generate(
-            "gpt-x", "p", SCHEMA, {}, "30m")
+            "gpt-x", "p", SCHEMA, API_MAX_TOKENS)
 
 
 def test_a_bad_openai_key_is_a_configuration_error():
     fake = FakeOpenAI(raises=_http_error(openai.AuthenticationError, 401))
     with pytest.raises(ProviderConfigError):
-        OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, {}, "30m")
+        OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS)
 
 
 # ---------------- retry: a rejected call is not paid for three times ----------------
@@ -180,7 +171,7 @@ class _Rejecting:
 
 def test_a_rejected_call_is_quarantined_without_retrying():
     client = _Rejecting()
-    result = call_with_retry(client, "m", "p", AliasMatchResult.model_json_schema(), AliasMatchResult, {}, "30m")
+    result = call_with_retry(client, "m", "p", AliasMatchResult.model_json_schema(), AliasMatchResult)
     assert client.calls == 1
     assert result.quarantined and result.result is None
     assert "declined" in result.raw_response
@@ -200,10 +191,8 @@ def no_keys(monkeypatch, tmp_path):
 
 
 def test_make_client_routes_by_provider(no_keys, monkeypatch):
-    from extraction_pipeline.ollama_client import RealOllamaClient
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-oa")
-    assert isinstance(make_client(_settings("ollama")), RealOllamaClient)
     assert isinstance(make_client(_settings("anthropic")), AnthropicClient)
     assert isinstance(make_client(_settings("openai")), OpenAIClient)
 
@@ -311,20 +300,20 @@ def test_an_exhausted_account_says_so_instead_of_crashing():
     # so the run has to stop with a sentence, not a stack trace.
     error = _rate_limit(openai.RateLimitError, "You have no credits remaining. insufficient_quota")
     with pytest.raises(ProviderConfigError, match="out of credit"):
-        OpenAIClient("k", sdk_client=FakeOpenAI(raises=error)).generate("gpt-x", "p", SCHEMA, {}, "30m")
+        OpenAIClient("k", sdk_client=FakeOpenAI(raises=error)).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS)
 
 
 def test_being_rate_limited_stops_the_run_and_says_what_to_change():
     error = _rate_limit(anthropic.RateLimitError, "rate_limit_error: too many requests")
     with pytest.raises(ProviderConfigError, match="concurrency"):
-        AnthropicClient("k", sdk_client=FakeAnthropic(raises=error)).generate("claude-sonnet-5", "p", SCHEMA, {}, "30m")
+        AnthropicClient("k", sdk_client=FakeAnthropic(raises=error)).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
 
 
 def test_a_stopped_run_loses_nothing_already_extracted():
     # The message promises this; the cache is what keeps the promise.
     error = _rate_limit(openai.RateLimitError, "rate limit exceeded")
     with pytest.raises(ProviderConfigError, match="re-running skips it"):
-        OpenAIClient("k", sdk_client=FakeOpenAI(raises=error)).generate("gpt-x", "p", SCHEMA, {}, "30m")
+        OpenAIClient("k", sdk_client=FakeOpenAI(raises=error)).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS)
 
 
 # ---------------- a provider that has gone dark ----------------
@@ -344,7 +333,7 @@ def _server_error(cls):
 def test_an_unreachable_openai_is_unavailable_not_misconfigured(error_cls):
     fake = FakeOpenAI(raises=_server_error(error_cls))
     with pytest.raises(ProviderUnavailable):
-        OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, OLLAMA_OPTIONS, "30m")
+        OpenAIClient("k", sdk_client=fake).generate("gpt-x", "p", SCHEMA, API_MAX_TOKENS)
 
 
 @pytest.mark.parametrize("error_cls", [
@@ -353,7 +342,7 @@ def test_an_unreachable_openai_is_unavailable_not_misconfigured(error_cls):
 def test_an_unreachable_claude_is_unavailable_not_misconfigured(error_cls):
     fake = FakeAnthropic(raises=_server_error(error_cls))
     with pytest.raises(ProviderUnavailable):
-        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, {}, "30m")
+        AnthropicClient("k", sdk_client=fake).generate("claude-sonnet-5", "p", SCHEMA, API_MAX_TOKENS)
 
 
 class _FlakyClient:
@@ -376,7 +365,7 @@ def test_a_brief_outage_is_ridden_out_and_the_run_continues():
     client = _FlakyClient(outages=3)
     slept = []
     result = call_with_retry(
-        client, "gpt-x", "p", SCHEMA, AliasMatchResult, OLLAMA_OPTIONS, "30m",
+        client, "gpt-x", "p", SCHEMA, AliasMatchResult,
         sleep_fn=slept.append,
     )
     assert result.result is not None
@@ -390,7 +379,7 @@ def test_an_outage_that_never_clears_stops_the_run_instead_of_quarantining():
     client = _FlakyClient(outages=99)
     with pytest.raises(ProviderUnavailable):
         call_with_retry(
-            client, "gpt-x", "p", SCHEMA, AliasMatchResult, OLLAMA_OPTIONS, "30m",
+            client, "gpt-x", "p", SCHEMA, AliasMatchResult,
             sleep_fn=lambda _: None,
         )
     assert client.calls == 5  # unavailable_attempts, then it gives up

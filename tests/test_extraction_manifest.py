@@ -8,7 +8,7 @@ from extraction_pipeline.combine_entities import combine_all
 from extraction_pipeline.config import Settings
 from extraction_pipeline.manifest import load_manifest
 from extraction_pipeline.merge import merge_all
-from extraction_pipeline.ollama_client import FakeOllamaClient
+from extraction_pipeline.providers import FakeClient
 from extraction_pipeline.runner import run
 
 
@@ -23,7 +23,7 @@ def setup_world(tmp_path):
 
 def extract(settings, name, **kwargs):
     response = json.dumps({"entities": [{"name": name, "aliases": [], "role": None, "facts": []}]})
-    return run(settings, FakeOllamaClient([response] * 100), schemas=["characters"], **kwargs)
+    return run(settings, FakeClient([response] * 100), schemas=["characters"], **kwargs)
 
 
 def combine(settings):
@@ -69,7 +69,7 @@ def test_renamed_note_reuses_cache_and_has_only_the_new_source_path(tmp_path):
     extract(settings, "Character")
     combine(settings)
     note.rename(settings.vault_path / "new.md")
-    report = run(settings, FakeOllamaClient([]), schemas=["characters"])
+    report = run(settings, FakeClient([]), schemas=["characters"])
     assert all(unit.skipped_cached for unit in report.units)
     assert combine(settings) == {"Character"}
     layers = json.loads((settings.output_path / "result" / "note_layers.json").read_text(encoding="utf-8"))
@@ -93,7 +93,7 @@ def test_failed_new_extraction_cannot_fall_back_to_old_facts(tmp_path):
     extract(settings, "Old character")
     combine(settings)
     note.write_text("Changed text.", encoding="utf-8")
-    report = run(settings, FakeOllamaClient(["not JSON"] * 3), schemas=["characters"])
+    report = run(settings, FakeClient(["not JSON"] * 3), schemas=["characters"])
     assert report.units[0].quarantined
     assert combine(settings) == set()
 
@@ -141,6 +141,6 @@ def test_legacy_output_is_adopted_without_reextracting_unchanged_notes(tmp_path)
     manifest.unlink()
     # A corrupt old cache entry should not prevent the valid ones being adopted.
     (settings.output_path / "process" / "characters" / "broken.chunk-0.json").write_text("not JSON", encoding="utf-8")
-    report = run(settings, FakeOllamaClient([]), schemas=["characters"])
+    report = run(settings, FakeClient([]), schemas=["characters"])
     assert report.units[0].skipped_cached
     assert combine(settings) == {"Character"}

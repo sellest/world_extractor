@@ -18,8 +18,8 @@ from .chunking import chunk_note
 from .config import Settings
 from .discovery import NoteFile, discover
 from .manifest import update_manifest
-from .ollama_client import OllamaClient
 from .prompt_loader import load_prompt
+from .providers import ModelClient
 from .retry import call_with_retry
 from .schemas import SCHEMA_REGISTRY
 from .schemas.envelope import ExtractionEnvelope, RejectedItem, Stats
@@ -60,22 +60,6 @@ class RunReport:
     finished_at: float = 0.0
 
 
-def _model_options(settings: Settings) -> dict:
-    return {
-        "temperature": settings.temperature,
-        "seed": settings.seed,
-        "num_ctx": settings.num_ctx,
-        "num_predict": settings.num_predict,
-        # Ollama's default is 1.0 (no penalty). At temperature 0, greedy
-        # decoding has no randomness to break out of a bad state, so once
-        # the model starts repeating a phrase it can loop indefinitely
-        # until num_predict cuts it off (observed: a locations call
-        # repeating the same fact ~100+ times). This is a deterministic
-        # logit transform, not sampling — R1.2's determinism still holds.
-        "repeat_penalty": settings.repeat_penalty,
-    }
-
-
 def _load_character_names(settings: Settings, note: NoteFile, chunk_index: int) -> list[str] | None:
     """Character names extracted by the `characters` pass for this exact
     (note, chunk) — the input the `relationships` pass is built around.
@@ -111,7 +95,7 @@ def _build_prompt(
 
     # Note content first, instructions last: keeps the (often large) note
     # text as a shared PREFIX across the schema calls for the same note
-    # (already processed back-to-back, see _build_jobs), so Ollama's
+    # (already processed back-to-back, see _build_jobs), so the provider's
     # prompt-prefix caching can reuse that prefill instead of redoing it
     # per schema. Also plays to models' recency bias for instructions.
     return f"Note content:\n\n{chunk_text}\n\n---\n\n{prompt_body}", "ok"
@@ -198,7 +182,7 @@ def _process_unit(
     prompt_version: str,
     prompt_body: str,
     settings: Settings,
-    client: OllamaClient,
+    client: ModelClient,
     force: bool,
 ) -> UnitStats:
     result_model = SCHEMA_REGISTRY[schema_name]
@@ -231,8 +215,6 @@ def _process_unit(
         base_prompt=prompt,
         format_schema=format_schema,
         result_model=result_model,
-        options=_model_options(settings),
-        keep_alive=settings.keep_alive,
     )
     duration_ms = int((time.monotonic() - start) * 1000)
 
@@ -312,7 +294,7 @@ def _build_jobs(notes: list[NoteFile], schemas: list[str], prompts: dict, settin
 
 def run(
     settings: Settings,
-    client: OllamaClient,
+    client: ModelClient,
     schemas: list[str] | None = None,
     only_glob: str | list[str] | None = None,
     sample: int | None = None,
@@ -470,7 +452,7 @@ def _print_progress(report: RunReport, done: int, total: int, to_process: int, b
 
 
 def dry_run(
-    settings: Settings, client: OllamaClient, schemas: list[str] | None = None,
+    settings: Settings, client: ModelClient, schemas: list[str] | None = None,
     only_glob: str | list[str] | None = None, sample_calls: int = 3,
 ) -> dict:
     """R10 — no extraction is written; reports counts and an estimated
@@ -504,7 +486,6 @@ def dry_run(
         start = time.monotonic()
         call_with_retry(
             client, settings.model, prompt, result_model.model_json_schema(), result_model,
-            _model_options(settings), settings.keep_alive,
         )
         timings.append(time.monotonic() - start)
 

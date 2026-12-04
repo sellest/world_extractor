@@ -17,7 +17,7 @@ DEFAULT_CONFIG = default_config_path()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract structured records from Markdown notes with Claude, OpenAI, or Ollama.")
+    parser = argparse.ArgumentParser(description="Extract structured records from Markdown notes with Claude or OpenAI.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--out", type=Path)
@@ -33,7 +33,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int)
     parser.add_argument("--max-chunk-chars", type=int, dest="max_chunk_chars",
                         help="cap one chunk's content; smaller chunks yield markedly more facts "
-                             "per character on long prose (default: whatever num_ctx allows)")
+                             "per character on long prose (default: 2500)")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--status-file", type=Path, help="write live JSON progress here as the run proceeds (for control/app.py)")

@@ -1,6 +1,6 @@
 """
-End-to-end test over a small fixture vault, using a FakeOllamaClient so
-the suite runs without a GPU or an Ollama server.
+End-to-end test over a small fixture vault, using a FakeClient so
+the suite runs without a model API.
 
 Fixture vault covers: a normal note, an oversized note requiring
 chunking, an empty (too-short) note, a note with malformed frontmatter,
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from extraction_pipeline.config import Settings
-from extraction_pipeline.ollama_client import FakeOllamaClient
+from extraction_pipeline.providers import FakeClient
 from extraction_pipeline.runner import RunReport, UnitStats, _eta_seconds, run
 
 FIXTURES = Path(__file__).parent / "fixtures" / "vault"
@@ -47,12 +47,9 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         output_path=tmp_path,
         exclude_dirs=[".git", ".obsidian"],
         layer="canon",
-        model="qwen3:32b",
-        num_ctx=400,
-        context_reserve_tokens=0,
-        chars_per_token_estimate=1.0,  # budget == 400 chars, deliberately small
-        # so the ~900-char oversized.md fixture is forced to actually chunk
-        num_predict=512,
+        model="test-model",
+        max_chunk_chars=400,  # deliberately small, so the ~900-char
+        # oversized.md fixture is forced to actually chunk
         min_note_chars=50,
         prompts_dir=Path(__file__).parent.parent / "prompts",
     )
@@ -62,7 +59,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
 
 def test_full_pipeline_produces_expected_layers_and_files(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE] * 20)
+    client = FakeClient([CHARACTER_RESPONSE] * 20)
 
     run(settings, client, schemas=["characters"])
 
@@ -89,7 +86,7 @@ def test_full_pipeline_produces_expected_layers_and_files(tmp_path):
 
 def test_resumability_skips_cached_units_on_rerun(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE] * 20)
+    client = FakeClient([CHARACTER_RESPONSE] * 20)
 
     run(settings, client, schemas=["characters"], only_glob="normal.md")
     calls_after_first = len(client.calls)
@@ -101,7 +98,7 @@ def test_resumability_skips_cached_units_on_rerun(tmp_path):
 
 def test_force_recomputes_despite_cache(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE] * 20)
+    client = FakeClient([CHARACTER_RESPONSE] * 20)
 
     run(settings, client, schemas=["characters"], only_glob="normal.md")
     calls_after_first = len(client.calls)
@@ -112,7 +109,7 @@ def test_force_recomputes_despite_cache(tmp_path):
 
 def test_malformed_frontmatter_does_not_crash_and_still_extracts(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE] * 20)
+    client = FakeClient([CHARACTER_RESPONSE] * 20)
 
     run(settings, client, schemas=["characters"], only_glob="malformed_frontmatter.md")
 
@@ -123,7 +120,7 @@ def test_malformed_frontmatter_does_not_crash_and_still_extracts(tmp_path):
 
 def test_bad_structure_is_quarantined_and_run_continues(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient(["not json"] * 3 + [CHARACTER_RESPONSE] * 10)
+    client = FakeClient(["not json"] * 3 + [CHARACTER_RESPONSE] * 10)
 
     run(settings, client, schemas=["characters"], only_glob="normal.md")  # must not raise
 
@@ -134,7 +131,7 @@ def test_bad_structure_is_quarantined_and_run_continues(tmp_path):
 
 def test_relationships_pass_uses_characters_from_prior_pass(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([TWO_CHARACTER_RESPONSE, RELATIONSHIP_RESPONSE])
+    client = FakeClient([TWO_CHARACTER_RESPONSE, RELATIONSHIP_RESPONSE])
 
     # Requested out of order on purpose — runner must still process
     # characters first regardless of the order given.
@@ -149,7 +146,7 @@ def test_relationships_pass_uses_characters_from_prior_pass(tmp_path):
 
 def test_relationships_pass_blocked_without_a_prior_characters_pass(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([RELATIONSHIP_RESPONSE])  # must never be consumed
+    client = FakeClient([RELATIONSHIP_RESPONSE])  # must never be consumed
 
     run(settings, client, schemas=["relationships"], only_glob="normal.md")
 
@@ -159,7 +156,7 @@ def test_relationships_pass_blocked_without_a_prior_characters_pass(tmp_path):
 
 def test_relationships_pass_writes_empty_result_with_fewer_than_two_characters(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE])  # only one character extracted
+    client = FakeClient([CHARACTER_RESPONSE])  # only one character extracted
 
     run(settings, client, schemas=["characters", "relationships"], only_glob="normal.md")
     calls_after_characters = len(client.calls)
@@ -174,7 +171,7 @@ def test_relationships_pass_writes_empty_result_with_fewer_than_two_characters(t
 
 def test_status_file_to_process_reflects_only_uncached_units(tmp_path):
     settings = make_settings(tmp_path)
-    client = FakeOllamaClient([CHARACTER_RESPONSE] * 20)
+    client = FakeClient([CHARACTER_RESPONSE] * 20)
     status_path = tmp_path / "status.json"
 
     run(settings, client, schemas=["characters"], only_glob="normal.md", status_path=status_path)
@@ -200,14 +197,14 @@ def test_moved_note_reuses_cached_output_instead_of_reprocessing(tmp_path):
     out = tmp_path / "out"
     settings = make_settings(tmp_path, vault_path=vault, output_path=out)
 
-    run(settings, FakeOllamaClient([CHARACTER_RESPONSE]), schemas=["characters"])
+    run(settings, FakeClient([CHARACTER_RESPONSE]), schemas=["characters"])
     assert (out / "process" / "characters" / "normal.chunk-0.json").exists()
 
     new_dir = vault / "chapters"
     new_dir.mkdir()
     old_path.rename(new_dir / "normal.md")
 
-    empty_client = FakeOllamaClient([])  # must never be called
+    empty_client = FakeClient([])  # must never be called
     report = run(settings, empty_client, schemas=["characters"])
 
     assert len(empty_client.calls) == 0
@@ -229,10 +226,10 @@ def test_moved_note_status_file_reports_relocated_count(tmp_path):
     settings = make_settings(tmp_path, vault_path=vault, output_path=out)
     status_path = tmp_path / "status.json"
 
-    run(settings, FakeOllamaClient([CHARACTER_RESPONSE]), schemas=["characters"], status_path=status_path)
+    run(settings, FakeClient([CHARACTER_RESPONSE]), schemas=["characters"], status_path=status_path)
 
     old_path.rename(vault / "renamed.md")
-    run(settings, FakeOllamaClient([]), schemas=["characters"], status_path=status_path)
+    run(settings, FakeClient([]), schemas=["characters"], status_path=status_path)
 
     status = json.loads(status_path.read_text())
     assert status["relocated"] == 1
@@ -298,7 +295,7 @@ def test_the_runs_layer_is_what_lands_on_every_note(tmp_path):
     """The layer is chosen per run (--layer), so extracting the same vault
     as `account` stamps account on everything it produces."""
     settings = make_settings(tmp_path, layer="account")
-    run(settings, FakeOllamaClient([CHARACTER_RESPONSE] * 20), schemas=["characters"])
+    run(settings, FakeClient([CHARACTER_RESPONSE] * 20), schemas=["characters"])
 
     out = tmp_path / "process" / "characters" / "normal.chunk-0.json"
     assert json.loads(out.read_text())["layer"] == "account"

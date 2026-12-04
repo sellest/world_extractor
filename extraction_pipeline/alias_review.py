@@ -26,7 +26,7 @@ from .schemas.name_groups import NameGroupingResult
 def build_handoff(root: Path, prompts_dir: Path) -> dict:
     """Everything needed to hand this off to a frontier model: the sorted
     name list and a self-contained prompt (with the JSON schema spelled
-    out in the text, since there's no Ollama-style format constraint to
+    out in the text, since there's no structured-output constraint to
     lean on in a chat UI)."""
     names = sorted(collect_names(root))
     prompt_version, prompt_body = load_prompt(prompts_dir / "name_grouping.md")

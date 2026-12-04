@@ -24,10 +24,9 @@ from typing import Callable
 from world_index.build import normalize_name
 
 from .cache import atomic_write_json
-from .ollama_client import OllamaClient
 from .prompt_loader import load_prompt
+from .providers import ModelClient
 from .retry import call_with_retry
-from .runner import _model_options
 from .schemas.alias_match import AliasMatchResult
 
 
@@ -87,7 +86,7 @@ def _format_candidates(candidates: list[KnownEntity]) -> str:
 
 
 def propose_match(
-    new_name: str, candidates: list[KnownEntity], settings, client: OllamaClient, prompts_dir: Path | None = None,
+    new_name: str, candidates: list[KnownEntity], settings, client: ModelClient, prompts_dir: Path | None = None,
 ) -> AliasMatchResult:
     """One model call proposing whether `new_name` is an alias of one of
     `candidates`. Raises RuntimeError if the call fails after retries, or
@@ -102,8 +101,6 @@ def propose_match(
         base_prompt=prompt,
         format_schema=AliasMatchResult.model_json_schema(),
         result_model=AliasMatchResult,
-        options=_model_options(settings),
-        keep_alive=settings.keep_alive,
     )
     if call.result is None:
         raise RuntimeError(f"alias match failed after retries; raw response: {call.raw_response}")
@@ -119,7 +116,7 @@ def propose_match(
 
 
 def check_names(
-    names: list[str], db_path: Path, settings, client: OllamaClient, prompts_dir: Path | None = None,
+    names: list[str], db_path: Path, settings, client: ModelClient, prompts_dir: Path | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> list[dict]:
     """Runs the full Path 2 check for a batch of candidate new names:

@@ -13,8 +13,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
-from .ollama_client import OllamaClient
-from .providers import CallRejected, ProviderUnavailable
+from .providers import API_MAX_TOKENS, CallRejected, ModelClient, ProviderUnavailable
 from .validation import StructureError, validate_structure
 
 logger = logging.getLogger("retry")
@@ -29,13 +28,12 @@ class CallResult:
 
 
 def call_with_retry(
-    client: OllamaClient,
+    client: ModelClient,
     model: str,
     base_prompt: str,
     format_schema: dict,
     result_model: type[BaseModel],
-    options: dict,
-    keep_alive: str,
+    max_tokens: int = API_MAX_TOKENS,
     max_attempts: int = 3,
     unavailable_attempts: int = 5,
     sleep_fn=time.sleep,
@@ -45,7 +43,7 @@ def call_with_retry(
     for attempt in range(1, max_attempts + 1):
         try:
             raw = _generate_through_outage(
-                client, model, prompt, format_schema, options, keep_alive,
+                client, model, prompt, format_schema, max_tokens,
                 unavailable_attempts, sleep_fn,
             )
         except CallRejected as e:
@@ -70,12 +68,11 @@ def call_with_retry(
 
 
 def _generate_through_outage(
-    client: OllamaClient,
+    client: ModelClient,
     model: str,
     prompt: str,
     format_schema: dict,
-    options: dict,
-    keep_alive: str,
+    max_tokens: int,
     attempts: int,
     sleep_fn,
 ) -> str:
@@ -90,7 +87,7 @@ def _generate_through_outage(
     delay = 2.0
     for attempt in range(1, attempts + 1):
         try:
-            return client.generate(model, prompt, format_schema, options, keep_alive)
+            return client.generate(model, prompt, format_schema, max_tokens)
         except ProviderUnavailable as e:
             if attempt == attempts:
                 logger.error("provider still unavailable after %d attempts: %s", attempts, e)

@@ -98,9 +98,7 @@ It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn abo
 Extraction and automatic name grouping use your provider's API and incur
 charges. Selected note content is sent to the extraction provider; extracted
 names are sent to the grouping provider. Grouping uses Sol or Opus separately
-from your extraction model. With local Ollama extraction, automatic grouping
-uses a saved Claude key first, then an OpenAI key; a manual hand-off is available
-under **Advanced**. Try a small folder first. An Advanced dry run also makes
+from your extraction model; a manual hand-off is available under **Advanced**. Try a small folder first. An Advanced dry run also makes
 real model calls.
 
 Keys live in `~/.world_index/api_keys.json`; worlds are registered in

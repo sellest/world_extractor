@@ -47,22 +47,12 @@ def test_falls_back_to_min_heading_level_when_document_has_no_h1():
     assert len(chunks) > 1
 
 
-def test_max_chunk_chars_tightens_the_budget():
+def test_chunk_budget_is_max_chunk_chars():
+    # The budget is part of the cache key: the default must stay the 2500
+    # existing extractions were cut at, or every note is paid for again.
     from extraction_pipeline.config import Settings
-    s = Settings(vault_path=Path("v"), output_path=Path("o"))
-    derived = s.chunk_budget_chars
-    assert derived > 4000  # the context-derived budget, unchanged by default
-
-    tightened = Settings(vault_path=Path("v"), output_path=Path("o"), max_chunk_chars=4000)
-    assert tightened.chunk_budget_chars == 4000
-
-
-def test_max_chunk_chars_never_loosens_past_what_the_context_fits():
-    # A value above the context-derived budget would truncate the PROMPT,
-    # which is worse than a long chunk — so it only ever tightens.
-    from extraction_pipeline.config import Settings
-    s = Settings(vault_path=Path("v"), output_path=Path("o"), max_chunk_chars=10_000_000)
-    assert s.chunk_budget_chars == Settings(vault_path=Path("v"), output_path=Path("o")).chunk_budget_chars
+    assert Settings(vault_path=Path("v"), output_path=Path("o")).chunk_budget_chars == 2500
+    assert Settings(vault_path=Path("v"), output_path=Path("o"), max_chunk_chars=4000).chunk_budget_chars == 4000
 
 
 def test_a_long_prose_note_splits_into_many_small_chunks():

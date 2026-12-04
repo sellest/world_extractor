@@ -37,8 +37,10 @@ def dashboard(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "_all_running", False)
     monkeypatch.setattr(app, "_grouping_running", False)
     monkeypatch.setattr(app, "_refresh_readiness", Mock())
-    monkeypatch.setattr(app, "settings", app.settings.model_copy(update={"provider": "ollama"}))
-    monkeypatch.setattr(app.gn.api_keys, "key_for", lambda _provider: None)
+    monkeypatch.setattr(app, "settings", app.settings.model_copy(update={"provider": "openai"}))
+    monkeypatch.setattr(app.api_keys, "key_for", lambda _provider: None)
+    # Existing groups are reused without a model call unless a test says otherwise.
+    monkeypatch.setattr(app.gn, "ensure_frontier_groups", Mock(return_value={"groups": [], "reused": True}))
     for name in ("fn_all_status", "fn_all_progress", "fn_all_button", "fn_merge_status",
                  "fn_check_status", "fn_combine_status", "fn_build_status", "fn_alias_review_column", "ar_status_label"):
         monkeypatch.setattr(app, name, Mock())
@@ -182,7 +184,7 @@ def test_first_build_skips_opted_in_alias_check(dashboard):
     asyncio.run(app.do_run_all())
     app.am.check_names.assert_not_called()
     app.fn.build_world_db.assert_called_once()
-    assert app._all_stages == 3
+    assert app._all_stages == 4
 
 
 def test_missing_name_groups_stops_before_combine(dashboard):
@@ -232,17 +234,6 @@ def test_failed_auto_grouping_preserves_database_and_releases_build(dashboard, m
     assert "API unavailable" in app.fn_all_status.set_text.call_args.args[0]
     assert not app._all_running
     app.fn_all_button.enable.assert_called()
-
-
-def test_local_extraction_uses_an_available_api_key_for_grouping(dashboard, monkeypatch):
-    app, _, _ = dashboard
-    monkeypatch.setattr(app.gn.api_keys, "key_for", lambda p: "fake" if p == "openai" else None)
-    grouping = Mock(return_value={"groups": [], "reused": True})
-    monkeypatch.setattr(app.gn, "ensure_frontier_groups", grouping)
-    asyncio.run(app.do_run_all())
-    grouping.assert_called_once()
-    app.fn.build_world_db.assert_called_once()
-    assert app._all_stages == 4
 
 
 def test_auto_grouping_and_alias_check_run_as_separate_stages(dashboard, monkeypatch):

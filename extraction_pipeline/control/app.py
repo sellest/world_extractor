@@ -2,8 +2,8 @@
 Local control dashboard for the extraction pipeline: launch/stop runs,
 queue up several folders to go unattended, watch live progress, browse
 history. Wraps the exact same CLI command you'd type by hand — no
-duplicated pipeline logic here. Also hosts the Setup tab (GPU + Ollama
-model detection/install).
+duplicated pipeline logic here. Also hosts the Setup tab (provider, API key
+and model).
 
 Run from the project root: python main.py
 Or directly: python -m extraction_pipeline.control.app
@@ -17,7 +17,6 @@ import webbrowser
 from pathlib import Path
 from typing import Awaitable, Callable
 
-import requests
 from nicegui import Client, run, ui
 from nicegui import app as nicegui_app
 
@@ -34,7 +33,6 @@ from extraction_pipeline import merge as merge_mod
 from extraction_pipeline import pdf_convert
 from extraction_pipeline.config import ensure_local_config, load_settings
 from extraction_pipeline.control import finish_note as fn
-from extraction_pipeline.control import gpu
 from extraction_pipeline.control import mcp_setup as mcps
 from extraction_pipeline.control import model_setup as ms
 from extraction_pipeline.control import readiness
@@ -137,10 +135,8 @@ saved with the world.
 
 ## System: models, queries, prompts, and connections
 
-**Setup** selects your extraction provider, model, API key, and concurrency.
-Claude and ChatGPT APIs are the main workflow. **Local (Ollama)** is optional:
-it runs extraction on your computer and offers GPU/model setup. Automatic name
-grouping with local extraction uses a saved Claude key first, then an OpenAI key.
+**Setup** selects your extraction provider (Claude or ChatGPT), model, API key,
+and concurrency. Automatic name grouping uses the same provider's frontier model.
 Changing the extraction model can re-extract notes; try a dry run on a small
 folder in Advanced when estimating a new model's cost or speed.
 
@@ -167,9 +163,6 @@ STATE_DIR = Path(__file__).resolve().parent / "_state"
 settings = load_settings(DEFAULT_CONFIG)
 qm = QueueManager(STATE_DIR)
 world_pipeline = WorldPipeline(STATE_DIR / "world_updates.json")
-installer = ms.Installer()
-_gpu_info: dict | None = None
-_install_was_active = False
 # The name list + prompt built by step 2, held between building the
 # hand-off and saving the model's answer back.
 _ar_handoff: dict | None = None
@@ -229,17 +222,11 @@ def _client_or_notify():
 
 
 def _model_ready() -> bool:
-    """Whether a run could start right now with the active model. Local:
-    Ollama answers and has that exact model installed. API: a key exists —
-    validating it would be a network call every tick, and a bad key already
-    stops a run with a clear message."""
+    """Whether a run could start right now with the active model: a key
+    exists. Validating it would be a network call every tick, and a bad key
+    already stops a run with a clear message."""
     if not settings.model:
         return False
-    if settings.provider == "ollama":
-        try:
-            return ms.find_installed(settings.ollama_base_url, settings.model) is not None
-        except requests.RequestException:
-            return False
     return api_keys.key_for(settings.provider) is not None
 
 
@@ -915,17 +902,11 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                 # ---------------- Setup tab ----------------
                 with ui.tab_panel(setup_tab):
                     with ui.card().classes("w-full"):
-                        ui.label("GPU").classes("text-lg font-semibold")
-                        gpu_label = ui.label("scanning...")
-                        ui.button("Rescan", on_click=lambda: rescan_gpu())
-
-                    with ui.card().classes("w-full"):
                         ui.label("Model").classes("text-lg font-semibold")
                         ui.label("Extraction and alias checks use this model. Name grouping uses Sol (OpenAI) or Opus (Claude).")
                         current_model_label = ui.label("")
 
-                        # Local runs on your GPU for free; Claude and ChatGPT run on
-                        # the provider's servers, need a key, and bill every call.
+                        # Claude and ChatGPT need a key and bill every call.
                         provider_radio = ui.radio(
                             PROVIDERS, value=settings.provider,
                             on_change=lambda: _render_provider_sections(),
@@ -940,27 +921,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             ui.button("Save", on_click=lambda: do_save_concurrency())
                         concurrency_hint = ui.label("").classes("text-sm")
 
-                        with ui.column().classes("w-full gap-2") as local_section:
-                            with ui.row().classes("items-center"):
-                                recommend_label = ui.label("")
-                                use_recommended_button = ui.button("Use this", on_click=lambda: use_recommended())
-                                use_recommended_button.set_visibility(False)
-
-                            ui.label("Pick a model from the list").classes("font-semibold")
-                            with ui.row().classes("w-full items-center"):
-                                pick_select = ui.select([], label="Installed models").classes("grow")
-                                ui.button("Use this", on_click=lambda: use_picked())
-
-                            with ui.row().classes("items-baseline"):
-                                ui.label("Install model by tag").classes("font-semibold")
-                                ui.link("browse tags", "https://ollama.com/library", new_tab=True).classes("text-sm")
-                            with ui.row().classes("w-full items-center"):
-                                model_input = ui.input("Model tag (e.g. qwen3:14b, llama3.1:8b)").classes("grow")
-                                ui.button("Install", on_click=lambda: install_model())
-                            install_progress = ui.linear_progress(value=0).classes("w-full")
-                            install_status = ui.label("")
-
-                        with ui.column().classes("w-full gap-2") as api_section:
+                        with ui.column().classes("w-full gap-2"):
                             api_key_status = ui.label("")
                             # Only names are ever shown: the keys themselves stay
                             # write-only, so a screenshot or a screen share of this
@@ -989,62 +950,11 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                 "run on one small folder first."
                             ).classes("text-sm text-orange")
 
-                    _recommended_model: str | None = None
-
-                    async def rescan_gpu():
-                        global _gpu_info
-                        gpu_label.set_text("scanning...")
-                        _gpu_info = await run.io_bound(gpu.detect_nvidia_gpu)
-                        _render_gpu_and_model()
-
-                    def _render_gpu_and_model():
-                        global _recommended_model
-                        if _gpu_info:
-                            gpu_label.set_text(f"{_gpu_info['name']} — {_gpu_info['vram_gb']} GB VRAM")
-                            rec = ms.recommend_model(_gpu_info["vram_gb"])
-                            _recommended_model = rec["model"]
-                            recommend_label.set_text(
-                                f"Recommended for this GPU: {rec['model']} (~{rec['approx_size_gb']} GB, estimate) — {rec['note']}"
-                            )
-                            use_recommended_button.set_visibility(rec["model"] != settings.model)
-                        else:
-                            gpu_label.set_text("No NVIDIA GPU detected")
-                            recommend_label.set_text("GPU-based recommendation unavailable — nvidia-smi not found.")
-                            _recommended_model = None
-                            use_recommended_button.set_visibility(False)
-                        _refresh_installed_models()
-
-                    def use_recommended():
-                        if _recommended_model:
-                            model_input.set_value(_recommended_model)
-
-                    def _refresh_installed_models():
-                        try:
-                            installed = ms.list_installed_models(settings.ollama_base_url)
-                        except requests.RequestException:
-                            _render_current_model("Ollama unreachable")
-                            pick_select.set_options([])
-                            return
-                        names = [m.get("name", "?") for m in installed]
-                        current = next((m for m in installed if m.get("name") == settings.model), None)
-                        if current:
-                            _render_current_model(f"{current.get('size', 0) / 1e9:.1f} GB, installed")
-                        else:
-                            _render_current_model("not installed")
-                        if not installed and _recommended_model:
-                            # nothing's installed, so pre-filling the install field with
-                            # the GPU's recommendation can't clobber a live choice
-                            model_input.set_value(_recommended_model)
-                        # this list IS whatever's actually present in Ollama, not a
-                        # curated subset — the picker below just chooses among it
-                        pick_select.set_options(names, value=settings.model if settings.model in names else None)
-
-                    def _render_current_model(local_detail: str | None = None):
+                    def _render_current_model():
                         """The active model, which may not be the provider the radio
                         is currently showing — browsing isn't choosing."""
                         label = PROVIDERS.get(settings.provider, settings.provider)
-                        detail = f" ({local_detail})" if local_detail and settings.provider == "ollama" else ""
-                        current_model_label.set_text(f"Active: {label} · {settings.model}{detail}")
+                        current_model_label.set_text(f"Active: {label} · {settings.model}")
 
                     def _render_concurrency():
                         # The number is what's saved; the hint follows the radio,
@@ -1053,8 +963,6 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                         provider = provider_radio.value
                         default = ms.DEFAULT_CONCURRENCY[provider]
                         concurrency_hint.set_text(
-                            "A local model answers one request at a time — more just queue on the GPU."
-                            if provider == "ollama" else
                             "API calls spend their time waiting, so several at once is what makes a "
                             f"big scan take hours instead of days. {default} is a safe start; raise it "
                             "until you start seeing rate-limit errors."
@@ -1071,36 +979,26 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                         ui.notify(f"Extracting {value} note(s) at once — takes effect on the next run")
                         _render_concurrency()
 
-                    async def _apply_model_choice(model: str, provider: str = "ollama"):
+                    async def _apply_model_choice(model: str, provider: str):
                         if _world_running:
                             ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
                             return
                         global settings
                         previous_provider = settings.provider
                         await run.io_bound(ms.save_model_choice, DEFAULT_CONFIG, model, provider)
-                        # Switching between a local GPU and an API changes what a
-                        # sane concurrency even is, so carry the new provider's
-                        # default over rather than leaving the old number behind.
+                        # Providers differ in what a sane concurrency is, so carry
+                        # the new provider's default over rather than leaving the
+                        # old number behind.
                         if provider != previous_provider:
                             await run.io_bound(ms.save_concurrency, DEFAULT_CONFIG, ms.DEFAULT_CONCURRENCY[provider])
                         settings = load_settings(DEFAULT_CONFIG)
                         ui.notify(f"Now using {PROVIDERS[provider]} · {model} — takes effect on the next run")
                         _render_current_model()
                         _render_concurrency()
-                        if provider == "ollama":
-                            _render_gpu_and_model()  # re-check status and whether this still differs from the recommendation
-
-                    async def use_picked():
-                        if pick_select.value:
-                            await _apply_model_choice(pick_select.value, "ollama")
 
                     async def _render_provider_sections():
                         provider = provider_radio.value
-                        local_section.set_visibility(provider == "ollama")
-                        api_section.set_visibility(provider != "ollama")
                         _render_concurrency()
-                        if provider == "ollama":
-                            return
                         source = api_keys.key_source(provider)
                         env = api_keys.ENV_VARS[provider]
                         api_key_status.set_text({
@@ -1188,13 +1086,6 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             ui.notify("Pick a model first", type="warning")
                             return
                         await _apply_model_choice(api_model_select.value, provider_radio.value)
-
-                    async def install_model():
-                        model = model_input.value.strip()
-                        if not model:
-                            return
-                        if not installer.start(settings.ollama_base_url, model):
-                            ui.notify("An install is already running", type="warning")
 
                 # ---------------- Query tab (thin wrapper over the world_index CLI) ----------------
                 with ui.tab_panel(query_tab):
@@ -2280,22 +2171,6 @@ async def refresh():
     model_badge.set_text(f"Active model: {settings.model}" if ok else "Active model: Offline")
     model_badge.classes(replace="text-sm " + ("bg-green" if ok else "bg-red"))
 
-    global _install_was_active
-    st = installer.state
-    if st["active"]:
-        install_status.set_text(f"{st['model']}: {st['status']}")
-        install_progress.set_value(_fraction(st["completed"], st["total"]))
-    elif _install_was_active:
-        # just finished — settle the progress bar and refresh installed status once
-        if st["error"]:
-            install_status.set_text(f"{st['model']}: failed — {st['error']}")
-        else:
-            install_status.set_text(f"{st['model']}: {st['status']}")
-            install_progress.set_value(1)
-            ui.notify(f"{st['model']} installed")
-        _refresh_installed_models()
-    _install_was_active = st["active"]
-
     progress = qm.get_active_progress()
     if progress:
         job = progress["job"]
@@ -2352,7 +2227,6 @@ async def refresh():
 
 
 ui.timer(2.0, refresh)  # immediate=True by default — fires once right away too
-ui.timer(0.1, rescan_gpu, once=True)  # one GPU scan shortly after page load
 ui.timer(0.1, _render_provider_sections, once=True)  # show the active provider's section, load its models
 ui.timer(0.1, do_mcp_check, once=True)  # one status check shortly after page load
 ui.timer(0.1, refresh_worlds, once=True)  # one registry read shortly after page load
