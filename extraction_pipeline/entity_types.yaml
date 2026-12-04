@@ -9,13 +9,15 @@
 #   label    — how the dashboard shows it
 #   named    — true: entities have a name and are merged across notes by it
 #              (characters, places); false: each one is a separate occurrence
-#              (events, open questions)
+#              (events)
 #   title    — for named: false, the field holding its one-line summary
 #   quote    — for named: false, whether it carries one supporting quote
 #   facts    — whether it carries a list of quoted facts (default: true)
 #   prompt   — a hand-written prompt in prompts/; leave it out to generate one
 #              from `describe` and the fields (prompts/custom_entity.md)
 #   describe — what counts as this type; used by the generated prompt
+#   enabled  — false: not extracted and left out of the database; a field
+#              linking to it keeps its text but makes no relation
 #   fields   — extra fields, in order:
 #                type: text | list | enum (enum needs `values`)
 #                required: true — the model must always fill it in

@@ -23,6 +23,7 @@ from world_index import update as world_update
 from world_index import worlds as world_registry
 from world_index import query_dispatch as qd
 from world_index import manage
+from world_index import world_types
 from extraction_pipeline import alias_merge as am
 from extraction_pipeline import alias_review as ar
 from extraction_pipeline import api_keys
@@ -486,8 +487,12 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
             ws_none_label = i18n.bind(ui.label(), "world.none")
             with ui.column().classes("w-full gap-4") as ws_body:
                 with ui.card().classes("w-full"):
-                    ws_title = ui.label("").classes("text-xl font-semibold")
-                    ws_info = ui.column().classes("gap-0")
+                    with ui.row().classes("w-full items-start"):
+                        with ui.column().classes("gap-0 grow"):
+                            ws_title = ui.label("").classes("text-xl font-semibold")
+                            ws_info = ui.column().classes("gap-0")
+                        i18n.bind(ui.button(icon="category", on_click=lambda: show_screen("entities"))
+                                  .props("outline"), "world.types_entities")
                 with ui.card().classes("w-full"):
                     ws_folders = i18n.bind(ui.select([], multiple=True), "world.folders", "label") \
                         .classes("w-full").props("use-chips")
@@ -512,6 +517,45 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                         ws_connect_button = i18n.bind(
                             ui.button(icon="link", on_click=lambda: do_connect()).props("outline"), "world.connect")
                         ws_connect_label = ui.label("").classes("text-sm")
+
+        # ---------------- Types and Entities screen ----------------
+        with ui.tab_panel("entities"):
+            with ui.row().classes("w-full items-center"):
+                te_title = ui.label("").classes("text-xl font-semibold")
+                ui.space()
+                i18n.bind(ui.button(icon="arrow_back", on_click=lambda: show_screen("world")).props("flat"),
+                          "te.back")
+            with ui.tabs().classes("w-full") as te_tabs:
+                te_types_tab = i18n.bind(ui.tab("types"), "te.types", "label")
+                te_entities_tab = i18n.bind(ui.tab("entities"), "te.entities", "label")
+            with ui.tab_panels(te_tabs, value="types").classes("w-full"):
+                with ui.tab_panel("types"):
+                    i18n.bind(ui.label(), "types.hint").classes("text-sm text-orange")
+                    te_type_rows = ui.column().classes("w-full gap-1")
+                    with ui.card().classes("w-full"):
+                        i18n.bind(ui.label(), "types.add_title").classes("text-lg font-semibold")
+                        te_add_label = i18n.bind(ui.input(), "types.add_label", "label").classes("w-full")
+                        te_add_describe = i18n.bind(ui.textarea(), "types.add_describe", "label") \
+                            .classes("w-full").props("autogrow")
+                        te_add_named = ui.radio({True: "", False: ""}, value=True)
+                        te_add_fields = ui.column().classes("w-full gap-1")
+                        with ui.row().classes("items-center"):
+                            i18n.bind(ui.button(icon="add", on_click=lambda: _add_field_row()).props("flat"),
+                                      "types.add_field")
+                            i18n.bind(ui.button(on_click=lambda: do_add_type()), "types.add_save")
+                        te_add_status = ui.label("").classes("text-sm text-negative")
+                with ui.tab_panel("entities"):
+                    with ui.row().classes("w-full items-center"):
+                        te_search = i18n.bind(ui.input(), "entities.search", "label").classes("grow") \
+                            .on("keydown.enter", lambda: render_entities())
+                        te_kind = i18n.bind(ui.select({}, value=None), "entities.kind", "label").classes("w-40")
+                        i18n.bind(ui.button(icon="search", on_click=lambda: render_entities()), "entities.find")
+                    with ui.row().classes("w-full items-start flex-nowrap gap-4"):
+                        te_results = ui.column().classes("w-1/3 gap-0")
+                        # The card is the CLI's Markdown; its headings sit below the screen's own.
+                        te_card = ui.markdown("").classes("grow entity-card")
+                        ui.add_css(".entity-card h1 { font-size: 1.4rem; line-height: 1.8rem; margin: 0.5rem 0 }"
+                                   ".entity-card h2 { font-size: 1.1rem; line-height: 1.5rem; margin: 0.5rem 0 }")
 
         # ---------------- Developer mode: the pipeline step by step ----------------
         with ui.tab_panel("dev"):
@@ -2281,6 +2325,10 @@ def show_screen(name: str) -> None:
         render_worlds()
     elif name == "world":
         render_world_screen()
+    elif name == "entities":
+        render_types()
+        _render_entity_kinds()
+        render_entities()
 
 
 def open_world(name: str) -> None:
@@ -2412,9 +2460,132 @@ async def do_connect():
     render_world_screen()
 
 
+# ---------------- Types and Entities ----------------
+
+_field_rows: list[dict] = []
+
+
+def render_types() -> None:
+    name = world_select.value
+    te_title.set_text(t("te.title", name=name or ""))
+    te_add_named.set_options({True: t("types.add_named"), False: t("types.add_occurrence")}, value=te_add_named.value)
+    te_type_rows.clear()
+    if not name or world_registry.entry_paths(world_registry.load_registry().get(name, "")) is None:
+        return
+    with te_type_rows:
+        for row in world_types.list_types(name):
+            with ui.row().classes("w-full items-center gap-2"):
+                ui.switch(value=row["enabled"],
+                          on_change=lambda e, n=row["name"], label=row["label"]: do_toggle_type(n, label, e.value)) \
+                    .props("dense").set_enabled(not _world_running)
+                with ui.column().classes("gap-0 grow"):
+                    ui.label(sc.type_label(row)).classes("font-medium" + ("" if row["enabled"] else " text-grey"))
+                    ui.label(sc.type_line(row)).classes("text-xs")
+                if row["custom"]:
+                    ui.button(t("types.remove"), icon="delete",
+                              on_click=lambda n=row["name"], label=row["label"]: do_remove_type(n, label)) \
+                        .props("flat dense").set_enabled(not _world_running)
+
+
+def _types_change(action, *args) -> bool:
+    """Runs one world_types change and repaints; False after saying why not."""
+    if _world_running:
+        ui.notify(t("types.busy"), type="warning")
+        return False
+    try:
+        action(world_select.value, *args)
+    except ValueError as e:
+        ui.notify(str(e), type="negative", multi_line=True)
+        render_types()
+        return False
+    render_types()
+    return True
+
+
+def do_toggle_type(type_name: str, label: str, enabled: bool) -> None:
+    if _types_change(world_types.set_enabled, type_name, enabled):
+        ui.notify(t("types.switched_on" if enabled else "types.switched_off", name=label))
+
+
+def do_remove_type(type_name: str, label: str) -> None:
+    if _types_change(world_types.remove_type, type_name):
+        ui.notify(t("types.removed", name=label))
+
+
+def _add_field_row() -> None:
+    with te_add_fields:
+        with ui.row().classes("w-full items-center gap-2 flex-nowrap") as container:
+            label = ui.input(t("types.field_label")).classes("grow")
+            kind = ui.select({"text": t("types.field_text"), "list": t("types.field_list"),
+                              "enum": t("types.field_enum")}, value="text", label=t("types.field_type")).classes("w-32")
+            values = ui.input(t("types.field_values")).classes("grow")
+            values.bind_visibility_from(kind, "value", value="enum")
+            row = {"label": label, "type": kind, "values": values}
+            ui.button(icon="close", on_click=lambda: (_field_rows.remove(row), container.delete())) \
+                .props("flat dense round")
+    _field_rows.append(row)
+
+
+def do_add_type() -> None:
+    fields = [{"label": r["label"].value or "", "type": r["type"].value,
+               "values": (r["values"].value or "").split(",")} for r in _field_rows]
+    label = (te_add_label.value or "").strip()
+    te_add_status.set_text("")
+    if _world_running:
+        te_add_status.set_text(t("types.busy"))
+        return
+    try:
+        world_types.add_type(world_select.value, label, te_add_describe.value or "", bool(te_add_named.value), fields)
+    except ValueError as e:
+        te_add_status.set_text(str(e))
+        return
+    te_add_label.set_value("")
+    te_add_describe.set_value("")
+    te_add_fields.clear()
+    _field_rows.clear()
+    ui.notify(t("types.added", name=label))
+    render_types()
+
+
+def _world_db() -> Path | None:
+    p = _paths(notify=False)
+    return p.db if p and p.db.is_file() else None
+
+
+def _render_entity_kinds() -> None:
+    db = _world_db()
+    kinds = sc.entity_kinds(db) if db else []
+    options = {None: t("entities.any_kind"), **{k: k for k in kinds}}
+    te_kind.set_options(options, value=te_kind.value if te_kind.value in options else None)
+
+
+def render_entities() -> None:
+    te_results.clear()
+    db = _world_db()
+    with te_results:
+        if db is None:
+            ui.label(t("entities.not_built")).classes("text-sm italic")
+            te_card.set_content("")
+            return
+        limit = 50
+        rows = sc.find_entities(db, te_search.value or "", te_kind.value, limit=limit)
+        if not rows:
+            ui.label(t("entities.none")).classes("text-sm italic")
+        for row in rows:
+            ui.button(f"{row['canonical_name']} ({row['kind']}) · {t('entities.facts', count=row['fact_count'])}",
+                      on_click=lambda i=row["id"]: te_card.set_content(sc.entity_card(db, i))) \
+                .props("flat dense no-caps align=left").classes("w-full")
+        if len(rows) >= limit:
+            ui.label(t("entities.limit", count=limit)).classes("text-xs")
+
+
 def _on_language_change() -> None:
     if screen_panels.value == "worlds":
         render_worlds()
+    if screen_panels.value == "entities":
+        render_types()
+        _render_entity_kinds()
+        render_entities()
     render_world_screen()
 
 
