@@ -407,8 +407,18 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
         language_select = ui.select(
             i18n.LANGUAGES, value=i18n.current(), on_change=lambda e: i18n.set_language(e.value, UI_STATE),
         ).props("dense borderless")
+        with ui.button(icon="forum", on_click=lambda: open_connect_dialog()).props("flat round"):
+            i18n.bind(ui.tooltip(), "nav.connect")
         with ui.button(icon="settings", on_click=lambda: settings_dialog.open()).props("flat round"):
             i18n.bind(ui.tooltip(), "nav.settings")
+
+    with ui.dialog() as connect_dialog, ui.card().classes("w-full max-w-2xl"):
+        i18n.bind(ui.label(), "connect.title").classes("text-xl font-semibold")
+        i18n.bind(ui.label(), "connect.hint").classes("text-sm")
+        connect_rows = ui.column().classes("w-full gap-2")
+        i18n.bind(ui.label(), "connect.restart").classes("text-sm text-orange")
+        with ui.row().classes("w-full justify-end"):
+            i18n.bind(ui.button(on_click=lambda: connect_dialog.close()).props("flat"), "settings.close")
 
     with ui.dialog() as settings_dialog:
         with ui.card().classes("w-full max-w-3xl"):
@@ -527,9 +537,9 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     ws_corrections_label = ui.label("")
                     ws_orphaned = ui.column().classes("gap-0")
                     with ui.row().classes("items-center"):
-                        ws_connect_button = i18n.bind(
-                            ui.button(icon="link", on_click=lambda: do_connect()).props("outline"), "world.connect")
                         ws_connect_label = ui.label("").classes("text-sm")
+                        i18n.bind(ui.button(icon="forum", on_click=lambda: open_connect_dialog()).props("outline"),
+                                  "connect.open")
 
         # ---------------- Types and Entities screen ----------------
         with ui.tab_panel("entities"):
@@ -2432,9 +2442,7 @@ def render_world_screen() -> None:
             ui.label(t("world.orphaned_title")).classes("text-sm font-semibold")
             for row in overview["orphaned"]:
                 ui.label(f"#{row['id']} {row['summary']} — {row.get('problem') or ''}").classes("text-sm")
-    connected = manage.is_connected("claude")
-    ws_connect_label.set_text(t("world.connected") if connected else "")
-    ws_connect_button.set_visibility(not connected)
+    ws_connect_label.set_text(_connect_summary())
     _refresh_readiness()
 
 
@@ -2558,13 +2566,58 @@ async def do_edit_world():
     render_world_screen()
 
 
-async def do_connect():
+# ---------------- Connecting the chat apps ----------------
+# One world server serves every world, so this is not per world.
+
+
+def _connect_state(client: str) -> tuple[str, str]:
+    """(state, text): missing, outdated, ok, or error with what is wrong."""
     try:
-        await run.io_bound(manage.connect, "claude")
+        state = manage.connection_status(client)
+    except ValueError as e:
+        return "error", t("connect.error", error=e)
+    return state, t(f"connect.{state}")
+
+
+def _connect_summary() -> str:
+    """The World screen's line: which apps can ask this world questions."""
+    ready = [label for client, label in mcps.CLIENTS.items() if _connect_state(client)[0] == "ok"]
+    return t("connect.summary", apps=", ".join(ready)) if ready else t("connect.none")
+
+
+def open_connect_dialog() -> None:
+    render_connect_rows()
+    connect_dialog.open()
+
+
+def render_connect_rows() -> None:
+    connect_rows.clear()
+    with connect_rows:
+        for client, label in mcps.CLIENTS.items():
+            state, text = _connect_state(client)
+            with ui.row().classes("w-full items-center flex-nowrap gap-2"):
+                ui.icon({"ok": "check_circle", "outdated": "error", "missing": "radio_button_unchecked"}
+                        .get(state, "warning"),
+                        color={"ok": "positive", "outdated": "warning"}.get(state, "grey"))
+                with ui.column().classes("gap-0 grow"):
+                    ui.label(label).classes("font-medium")
+                    ui.label(text).classes("text-xs")
+                button = ui.button(t("connect.again" if state == "ok" else
+                                     "connect.update" if state == "outdated" else "connect.add"),
+                                   on_click=lambda c=client: do_connect(c))
+                if state == "ok":
+                    button.props("flat")
+                button.set_enabled(state != "error")
+
+
+async def do_connect(client: str = "claude"):
+    try:
+        await run.io_bound(manage.connect, client)
     except (ValueError, OSError) as e:
-        ui.notify(t("world.connect_failed", error=e), type="negative")
+        ui.notify(t("world.connect_failed", error=e), type="negative", multi_line=True)
         return
-    ui.notify(t("world.connect_done"))
+    ui.notify(t("connect.done", app=mcps.CLIENTS[client]), multi_line=True)
+    render_connect_rows()
     render_world_screen()
 
 
