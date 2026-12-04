@@ -97,6 +97,8 @@ The interface is in English or Russian (the switch is in the header).
    world. See the [MCP guide](world_index/MCP_README.md). ChatGPT desktop and
    Codex are set up under **Developer > System > MCP Setup**.
 
+**Change folders** (on the world's screen) points the world at another notes folder or results folder; the results move with it, so nothing is extracted again.
+
 **Types and entities** (on the world's screen) switches entity types on and
 off, adds types of your own, and lets you look entities up. Corrections to
 facts are made by asking Claude in Claude Desktop (see the MCP guide).

@@ -4,6 +4,7 @@ world, for agents and scripts. The dashboard calls the same functions.
 
     worlds                      list registered worlds
     create NAME --notes --out   register a world
+    edit NAME [--notes] [--out] point a world at other folders (its results move along)
     update                      extract → merge → group names → combine → build
     update --estimate           what update would extract, with no model call
     types                       the world's entity types
@@ -18,6 +19,7 @@ Paid commands: `update` without --estimate calls the configured models.
 from __future__ import annotations
 
 import argparse
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -29,7 +31,7 @@ from extraction_pipeline.providers import ProviderConfigError
 
 from . import corrections, query, render, update as world_update, world_types, worlds
 
-COMMANDS = ("worlds", "create", "update", "types", "fix", "connect")
+COMMANDS = ("worlds", "create", "edit", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
 
 
@@ -43,6 +45,13 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
     p.add_argument("--source", action="append", default=[], metavar="DIR[=LAYER]",
                    help="another result/ folder to build from, e.g. a player journal's (repeatable)")
     p.add_argument("--replace", action="store_true", help="overwrite a world of the same name")
+
+    p = sub.add_parser("edit", help="point a world at another notes folder or results folder")
+    p.add_argument("name")
+    p.add_argument("--notes", type=Path, help="the new notes folder")
+    p.add_argument("--out", type=Path, help="the new folder for the world's results; what is in the old one moves there")
+    p.add_argument("--no-move", dest="move", action="store_false",
+                   help="don't move the old results: the next update starts from nothing (and pays for it)")
 
     p = sub.add_parser("connect", help="add the world server to Claude Desktop (or ChatGPT) — restart it after")
     p.add_argument("--client", choices=("claude", "chatgpt"), default="claude")
@@ -167,6 +176,59 @@ def create_world(name: str, notes: Path, out: Path, sources: list[dict] | None =
     worlds.add_world(name, Path(notes).resolve(), Path(out).resolve(), sources)
 
 
+def _has_results(out: Path) -> bool:
+    return (out / "process").is_dir() or (out / "world.db").is_file()
+
+
+EDIT_EVENTS = {
+    "reused": "using the results already in the new folder",
+    "moved": "moved the results to the new folder",
+    "left": "left the old results where they were: the next update extracts every note again",
+    "notes": "notes are now read from the new folder",
+}
+
+
+def edit_world(name: str, notes: Path | None = None, out: Path | None = None, move: bool = True) -> list[str]:
+    """Points a world at another notes folder and/or results folder, keeping
+    everything else it remembers. The results folder holds the extraction
+    cache, so a world pointed at an empty one would pay to extract every
+    note again: by default its old results move to the new folder. A new
+    folder that already holds results (moved by hand) is just used.
+    Returns what happened, as EDIT_EVENTS keys."""
+    entry = worlds.load_registry().get(name)
+    if entry is None:
+        raise ValueError(f"unknown world {name!r}")
+    paths = worlds.entry_paths(entry)
+    if paths is None:
+        raise ValueError(f"world {name!r} has only a database path; register it again with `create --replace`")
+    new_notes = Path(notes).resolve() if notes else paths.vault
+    new_out = Path(out).resolve() if out else paths.out
+    if not new_notes.is_dir():
+        raise ValueError(f"no notes folder at {new_notes}")
+    done = []
+    if new_out != paths.out.resolve():
+        if new_out.is_relative_to(paths.out.resolve()):
+            raise ValueError("the new results folder can't be inside the old one")
+        if _has_results(new_out):
+            done.append("reused")
+        elif move and _has_results(paths.out):
+            if new_out.is_dir() and any(new_out.iterdir()):
+                raise ValueError(f"{new_out} is not empty; choose an empty folder or move the results yourself")
+            new_out.mkdir(parents=True, exist_ok=True)
+            for child in list(paths.out.iterdir()):
+                shutil.move(str(child), str(new_out / child.name))
+            done.append("moved")
+        else:
+            new_out.mkdir(parents=True, exist_ok=True)
+            if _has_results(paths.out):
+                done.append("left")
+    if new_notes != paths.vault.resolve():
+        done.append("notes")
+    sources = (entry.get("sources") or []) if isinstance(entry, dict) else []
+    worlds.add_world(name, new_notes, new_out, sources)
+    return done
+
+
 def connect(client: str = "claude", config_path: Path | None = None) -> Path:
     """Adds the world MCP server — one for every registered world — to the
     desktop app's config, keeping a .bak of the old one. Returns the config
@@ -216,6 +278,14 @@ def cmd_create(args) -> int:
         sources.append({"path": Path(path), "layer": layer})
     create_world(args.name, args.notes, args.out, sources, replace=args.replace)
     print(f"registered {args.name!r}: notes {args.notes.resolve()}, data {args.out.resolve()}")
+    return 0
+
+
+def cmd_edit(args) -> int:
+    if args.notes is None and args.out is None:
+        return _fail("give --notes and/or --out")
+    events = edit_world(args.name, args.notes, args.out, move=args.move)
+    print(f"{args.name}: " + ("; ".join(EDIT_EVENTS[e] for e in events) or "nothing changed"))
     return 0
 
 
@@ -340,7 +410,7 @@ def cmd_fix(args) -> int:
 
 
 def run(args) -> int:
-    handlers = {"worlds": cmd_worlds, "create": cmd_create, "update": cmd_update, "types": cmd_types,
+    handlers = {"worlds": cmd_worlds, "create": cmd_create, "edit": cmd_edit, "update": cmd_update, "types": cmd_types,
                 "fix": cmd_fix, "connect": cmd_connect}
     try:
         return handlers[args.command](args)
