@@ -17,6 +17,7 @@ from .cache import atomic_write_json, build_cache_index, compute_cache_key, is_c
 from .chunking import chunk_note
 from .config import Settings
 from .discovery import NoteFile, discover
+from .manifest import update_manifest
 from .ollama_client import OllamaClient
 from .prompt_loader import load_prompt
 from .retry import call_with_retry
@@ -149,7 +150,7 @@ def _job_is_cached(note: NoteFile, schema_name: str, chunk_index: int, prompt_ve
     near-instant cache hits."""
     out_path = output_path_for(_process_root(settings), schema_name, note.note_path, chunk_index)
     expected_key = compute_cache_key(note.sha256, schema_name, prompt_version, settings.model,
-                                     chunk_index, settings.chunk_budget_chars)
+                                     chunk_index, settings.chunk_budget_chars, settings.layer)
     return is_cached(out_path, expected_key)
 
 
@@ -170,7 +171,7 @@ def _relocate_if_moved(
     its current path. Returns True if a relocation happened."""
     out_path = output_path_for(_process_root(settings), schema_name, note.note_path, chunk_index)
     expected_key = compute_cache_key(note.sha256, schema_name, prompt_version, settings.model,
-                                     chunk_index, settings.chunk_budget_chars)
+                                     chunk_index, settings.chunk_budget_chars, settings.layer)
     source = cache_index.get(expected_key)
     if source is None or source == out_path:
         return False
@@ -321,7 +322,8 @@ def run(
     status_path: Path | None = None,
 ) -> RunReport:
     schemas = _ordered_schemas(schemas or settings.schemas)
-    notes = discover(settings, only_glob)
+    discovered = discover(settings, only_glob)
+    notes = discovered
 
     if only_glob:
         globs = [only_glob] if isinstance(only_glob, str) else only_glob
@@ -335,6 +337,7 @@ def run(
     report = RunReport(started_at=time.monotonic())
     workers = concurrency or settings.concurrency
     jobs = _build_jobs(notes, schemas, prompts, settings)
+    update_manifest(settings, discovered, jobs, schemas)
     total = len(jobs)
     done = 0
 

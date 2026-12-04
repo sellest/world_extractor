@@ -53,6 +53,7 @@ WINDOW_CHARS = 1200
 
 NOTE_NOT_FOUND = "NOTE_NOT_FOUND"
 NOTE_UNREADABLE = "NOTE_UNREADABLE"
+NOTE_OUTSIDE_VAULT = "NOTE_OUTSIDE_VAULT"
 
 # What anchored the returned region. "quote" means the quote was found
 # verbatim and the region is centred on it. "none" means it wasn't, so there
@@ -286,7 +287,10 @@ def load_note(vault: Path, note_path: str) -> NoteSource:
     normalize. An edit in Obsidian changes mtime, so a stale entry cannot
     outlive the file it came from.
     """
+    vault = vault.resolve()
     abs_path = (vault / note_path.replace("\\", "/")).resolve()
+    if not abs_path.is_relative_to(vault):
+        raise SourceError(NOTE_OUTSIDE_VAULT, note_path)
     try:
         stat = abs_path.stat()
     except OSError:

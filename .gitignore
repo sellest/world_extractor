@@ -22,6 +22,7 @@ dist/
 .env
 .env.*
 !.env.example
+extraction_pipeline/config.local.yaml
 
 # Machine-local Claude and Codex state
 .codex/

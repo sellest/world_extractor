@@ -6,9 +6,23 @@ Loaded from config.yaml and overridable by CLI flags (see cli.py).
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 
 import yaml
 from pydantic import BaseModel, Field
+
+
+def default_config_path() -> Path:
+    local = Path(__file__).with_name("config.local.yaml")
+    return local if local.is_file() else Path(__file__).with_name("config.yaml")
+
+
+def ensure_local_config() -> Path:
+    """Dashboard edits belong to an ignored local copy, not public defaults."""
+    local = Path(__file__).with_name("config.local.yaml")
+    if not local.exists():
+        shutil.copyfile(Path(__file__).with_name("config.yaml"), local)
+    return local
 
 
 class Settings(BaseModel):

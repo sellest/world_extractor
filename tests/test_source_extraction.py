@@ -53,6 +53,31 @@ def test_backslash_separated_note_path_resolves(tmp_path):
     assert se.load_note(tmp_path, "chapters\\note.md").body.endswith("body text here")
 
 
+@pytest.mark.parametrize("absolute", [False, True])
+def test_note_reading_cannot_escape_the_vault(tmp_path, absolute):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    outside = write(tmp_path, "outside.md", "private content")
+    path = str(outside) if absolute else "../outside.md"
+    with pytest.raises(se.SourceError) as error:
+        se.load_note(vault, path)
+    assert error.value.code == se.NOTE_OUTSIDE_VAULT
+    assert "private content" not in str(error.value)
+
+
+def test_symlink_cannot_escape_the_vault(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    outside = write(tmp_path, "outside.md", "private content")
+    try:
+        (vault / "linked.md").symlink_to(outside)
+    except OSError as error:
+        pytest.skip(f"Symlinks unavailable: {error}")
+    with pytest.raises(se.SourceError) as error:
+        se.load_note(vault, "linked.md")
+    assert error.value.code == se.NOTE_OUTSIDE_VAULT
+
+
 # --- R1.2 frontmatter ------------------------------------------------------
 
 def test_unknown_frontmatter_keys_pass_through_verbatim(tmp_path):

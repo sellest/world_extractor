@@ -182,3 +182,15 @@ def test_empty_name_list_saves_empty_groups_without_an_api_call(tmp_path, monkey
     report = gn.ensure_frontier_groups(tmp_path, out, settings)
     assert report["groups"] == [] and report["input_name_count"] == 0
     assert out.is_file()
+
+
+def test_removed_names_regenerate_groups_without_retired_aliases(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path).model_copy(update={"provider": "openai"})
+    monkeypatch.setattr(gn, "collect_names", lambda _root: {"Vex": []})
+    response = json.dumps({"groups": [{"names": ["Vex"], "confidence": "high"}]})
+    monkeypatch.setattr(gn, "make_client", lambda *_a, **_kw: FakeOllamaClient([response]))
+    out = tmp_path / "name_groups.json"
+    out.write_text(json.dumps({"groups": [{"names": ["Vex", "Removed"], "confidence": "high"}]}), encoding="utf-8")
+    report = gn.ensure_frontier_groups(tmp_path, out, settings)
+    assert not report["reused"]
+    assert report["groups"] == [{"names": ["Vex"], "confidence": "high"}]

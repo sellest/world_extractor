@@ -36,6 +36,10 @@ runpy.run_path(launcher, run_name='__main__')
 """
     environment = os.environ.copy()
     environment.pop("PYTEST_CURRENT_TEST", None)
+    environment.pop("ANTHROPIC_API_KEY", None)
+    environment.pop("OPENAI_API_KEY", None)
+    environment["WORLD_API_KEYS"] = str(tmp_path / "api_keys.json")
+    environment["WORLD_REGISTRY"] = str(tmp_path / "worlds.json")
     with (tmp_path / "dashboard.log").open("w+", encoding="utf-8") as log:
         process = subprocess.Popen(
             [sys.executable, "-c", bootstrap, str(project / "main.py"), str(port)],

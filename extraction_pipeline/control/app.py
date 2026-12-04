@@ -32,7 +32,7 @@ from extraction_pipeline import layers
 from extraction_pipeline import list_names as ln
 from extraction_pipeline import merge as merge_mod
 from extraction_pipeline import pdf_convert
-from extraction_pipeline.config import load_settings
+from extraction_pipeline.config import ensure_local_config, load_settings
 from extraction_pipeline.control import finish_note as fn
 from extraction_pipeline.control import gpu
 from extraction_pipeline.control import mcp_setup as mcps
@@ -161,7 +161,7 @@ DASHBOARD_URL = f"http://{HOST}:{PORT}"
 # isn't one. Local socket reconnects are near-instant; this is slack.
 RECONNECT_GRACE_SECONDS = 3.0
 
-DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config.yaml"
+DEFAULT_CONFIG = ensure_local_config()
 STATE_DIR = Path(__file__).resolve().parent / "_state"
 
 settings = load_settings(DEFAULT_CONFIG)

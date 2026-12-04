@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .cache import atomic_write_json
-from .config import load_settings
+from .config import default_config_path, load_settings
 from .list_names import collect_names
 from . import api_keys
 from .providers import ProviderConfigError, make_client
@@ -57,7 +57,7 @@ def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
     previous = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
     if previous is not None:
         claimed = [n for g in previous["groups"] for n in g["names"]]
-        if (set(names) <= set(claimed) and len(claimed) == len(set(claimed))
+        if (set(names) == set(claimed) and len(claimed) == len(set(claimed))
                 and previous.get("prompt_version", version) == version):
             return {**previous, "reused": True}
 
@@ -171,7 +171,7 @@ def group_names(names: list[str], settings, client) -> dict:
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # names are often non-ASCII; Windows consoles default to a codepage that can't print them
     parser = argparse.ArgumentParser(description="Group entity names likely referring to the same character/location.")
-    parser.add_argument("--config", type=Path, default=Path(__file__).parent / "config.yaml")
+    parser.add_argument("--config", type=Path, default=default_config_path())
     parser.add_argument("--root", type=Path, required=True, help="directory to scan for *.json output files (see list_names.py)")
     parser.add_argument("--out", type=Path, required=True, help="path to write the grouping report to")
     parser.add_argument("--model", help="override the model in config.yaml")

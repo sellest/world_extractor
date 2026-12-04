@@ -6,18 +6,18 @@ import logging
 import sys
 from pathlib import Path
 
-from .config import load_settings
+from .config import default_config_path, load_settings
 from .layers import EXTRACTABLE_LAYERS, describe
 from .providers import PROVIDERS, ProviderConfigError, make_client
 from .runner import dry_run, run
 from .schemas import ALL_SCHEMAS
 from .summary import write_summary
 
-DEFAULT_CONFIG = Path(__file__).parent / "config.yaml"
+DEFAULT_CONFIG = default_config_path()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract structured records from an Obsidian vault via a local LLM.")
+    parser = argparse.ArgumentParser(description="Extract structured records from Markdown notes with Claude, OpenAI, or Ollama.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--out", type=Path)

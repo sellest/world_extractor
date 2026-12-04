@@ -97,12 +97,11 @@ Add a `world` server (merge into `mcpServers` if the key already exists):
 {
   "mcpServers": {
     "world": {
-      "command": "d:\\Python\\Projects\\qwen\\.venv\\Scripts\\python.exe",
+      "command": "C:/path/to/world-index/.venv/Scripts/python.exe",
       "args": ["-m", "world_index.mcp_server"],
-      "cwd": "d:\\Python\\Projects\\qwen",
+      "cwd": "C:/path/to/world-index",
       "env": {
-        "PYTHONPATH": "d:\\Python\\Projects\\qwen",
-        "WORLD_DB": "D:\\DnD\\Campaigns\\Tyranny of Dragons\\Knowledge Base\\Context\\world.db"
+        "PYTHONPATH": "C:/path/to/world-index"
       }
     }
   }
@@ -122,7 +121,13 @@ Add a `world` server (merge into `mcpServers` if the key already exists):
   only when nothing is registered. There is no built-in database path: one
   machine's world location means nothing on another's.
 
-Restart the desktop app. The eleven tools appear under the 🔌 / tools menu.
+Replace the example paths with your checkout's paths and restart the desktop app.
+The world tools appear in the client's tools menu.
+
+The server keeps read-only in-memory database snapshots, leaving the source
+database file free for updates on Windows. A changed database or registry path
+is picked up on the next query. Restart existing MCP processes once after
+upgrading from the earlier version that held database files open.
 
 ## Multiple worlds
 

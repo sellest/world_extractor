@@ -4,7 +4,7 @@
 
 World Index turns a campaign's notes into a searchable database of facts and serves it to Claude (or any MCP client) through a set of tools. You ask a question in plain words — *"what was the name of the first mate on Kaladwen's ship?"* — and the assistant looks it up in your notes instead of guessing, with a link back to the exact note the answer came from.
 
-It is not an AI game master. It does not write your campaign or run your sessions. It is a prep tool: it lets you work on your world with an assistant that knows what you have already written. And it's token-efficitent.
+It is not an AI game master. It does not write your campaign or run your sessions. It is a prep tool: it lets you work on your world with an assistant that knows what you have already written. And it's token-efficient.
 
 ## Why
 
@@ -64,8 +64,8 @@ From the project folder on Windows:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
 On macOS:
@@ -73,22 +73,41 @@ On macOS:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### Run the dashboard
 
-Activate venv in the project folder
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+In a terminal with the project's virtual environment activated, run:
 
 ```powershell
 python main.py
 ```
 
 It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn about the process.
+
+1. Open **System > Setup**, choose Claude or ChatGPT, save your API key,
+   and select a model available to your account.
+2. Press **Create world**, choose your Markdown notes and output folders,
+   and save the world.
+3. In **World**, press **Build world**. Later, use **Update world** after
+   editing, adding, moving, or deleting notes.
+4. Install your client connection under **System > MCP Setup**, restart
+   the client, and ask it to select your world. See the [MCP guide](world_index/MCP_README.md).
+
+Extraction and automatic name grouping use your provider's API and incur
+charges. Selected note content is sent to the extraction provider; extracted
+names are sent to the grouping provider. Grouping uses Sol or Opus separately
+from your extraction model. With local Ollama extraction, automatic grouping
+uses a saved Claude key first, then an OpenAI key; a manual hand-off is available
+under **Advanced**. Try a small folder first. An Advanced dry run also makes
+real model calls.
+
+Keys live in `~/.world_index/api_keys.json`; worlds are registered in
+`~/.world_index/worlds.json`. Model choices are saved in the ignored
+`extraction_pipeline/config.local.yaml`. The tracked `config.yaml` contains
+portable defaults. The CLI prefers the local file; `--config` can select a
+different configuration. For detailed commands, see the [operating guide](extraction_readme.md).
 
 The launcher starts the dashboard implemented in `extraction_pipeline/control/app.py`.
 The `.venv` folder contains the Python environment and dependencies, not the app's source.
@@ -98,6 +117,13 @@ The `.venv` folder contains the Python environment and dependencies, not the app
 - Extraction quality depends on how the notes are written. Short, clear notes extract better than stream-of-consciousness.
 - It reads notes; it does not write them. Keeping notes up to date is still the GM's job.
 - Tool responses can be large, and MCP work burns tokens quickly. Narrow queries work best.
+- The dashboard listens on your own computer (`127.0.0.1`); it is intended
+  for local use. It has no multi-user accounts or authentication.
+- Raw cached chunks are retained, but a manifest keeps retired chunks out
+  of new builds. A scoped update keeps unchanged results outside its scope;
+  changed or deleted notes outside that scope are omitted until re-extracted.
+- MCP caches database snapshots in memory and refreshes them after rebuilding.
+  Restart an already-running MCP server once after upgrading to this version.
 
 ### Tests
 
@@ -105,6 +131,10 @@ The `.venv` folder contains the Python environment and dependencies, not the app
 python -m pytest -q
 ```
 
+The test workflow covers Windows, macOS, and Linux on Python 3.10 and 3.14,
+including installation and dashboard startup. Tests use fake model responses;
+they do not establish extraction quality or model access for your API account.
+
 ### License
 
-> License goes here.
+A license has not been selected yet; it will be finalized before the public release.
