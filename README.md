@@ -60,7 +60,8 @@ its local installation are described in the [MCP guide](world_index/MCP_README.m
 
 ### Install
 
-Install uv once. On Windows, in PowerShell:
+Install uv once. `start.bat` and `start.command` offer to do it for you the
+first time if uv is missing. To install it yourself on Windows, in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
