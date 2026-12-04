@@ -112,10 +112,14 @@ class AliasIndex:
     def register(self, name: str, entity_id: int) -> None:
         self.by_normalized.setdefault(normalize_name(name), entity_id)
 
-    def find(self, names: set[str]) -> int | None:
+    def find(self, names: list[str]) -> int | None:
         """The entity any of these names already belongs to, without
         creating one. This is what folds the same name from two different
-        result folders into a single entity instead of two."""
+        result folders into a single entity instead of two.
+
+        The first name that is known wins, so callers list the entity's own
+        name first: when its names point at two different entities, it
+        joins the one it is called by, the same one on every build."""
         for name in names:
             found = self.by_normalized.get(normalize_name(name))
             if found is not None:
@@ -136,6 +140,14 @@ class AliasIndex:
         self.by_normalized[key] = entity_id
         self.created_singletons.append(name)
         return entity_id
+
+
+def _names(*names: str) -> list[str]:
+    """Names in the order given, without repeats. Not a set: a set's order
+    changes from run to run (string hashing is randomised per process), and
+    the order decides which entity a name joins and which spelling of a
+    repeated name is stored as its alias."""
+    return list(dict.fromkeys(names))
 
 
 @dataclass
@@ -249,7 +261,7 @@ def _load_named_entities(
     location that share a name stay apart."""
     count = 0
     for entity in _load_schema_file(result_dir, entity_type.name):
-        all_names = {entity["name"], *entity.get("aliases", []), *entity.get("source_names", [])}
+        all_names = _names(entity["name"], *entity.get("aliases", []), *entity.get("source_names", []))
         entity_id = alias_index.find(all_names)
         if entity_id is not None:
             # Named entities load before anything that resolves references, so
@@ -302,7 +314,7 @@ def _resolve_edge_target(target: str, index_names: tuple[str, ...], indexes: dic
     and creating a *character* by that name instead invents an entity
     that no note ever described."""
     for index_name in index_names:
-        found = indexes[index_name].find({target})
+        found = indexes[index_name].find([target])
         if found is not None:
             return found
     return indexes[index_names[0]].resolve_or_create(target)
@@ -343,7 +355,7 @@ def _load_entity_edges(
         if not entity_type.links:
             continue
         for entity in _load_schema_file(result_dir, entity_type.name):
-            entity_id = indexes[entity_type.name].find({entity["name"], *entity.get("aliases", [])})
+            entity_id = indexes[entity_type.name].find(_names(entity["name"], *entity.get("aliases", [])))
             facts = entity.get("facts") or []
             note_path = facts[0].get("note_path") if facts else None
             if entity_id is None or not note_path:

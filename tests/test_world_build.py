@@ -194,6 +194,64 @@ def test_two_sources_share_one_entity_and_keep_their_own_layers(canon_dir: Path,
     assert count == 1
 
 
+def _ambiguous_sources(tmp_path: Path) -> list[tuple[Path, str]]:
+    """Canon knows Альфа and Бета apart; the account folder describes Альфа
+    but also lists Бета (and a re-cased Альфа) among its names."""
+    canon, account = tmp_path / "canon", tmp_path / "account"
+    _write(canon / "characters.json", [
+        {"name": "Альфа", "aliases": [], "source_names": ["Альфа"], "role": None, "facts": []},
+        {"name": "Бета", "aliases": [], "source_names": ["Бета"], "role": None, "facts": []},
+    ])
+    _write(account / "characters.json", [
+        {"name": "Альфа", "aliases": ["Бета", "альфа"], "source_names": ["альфа", "Альфа"], "role": None,
+         "facts": [_quote("Альфа пришла первой", "journals/diary.md")]},
+    ])
+    return [(canon, "canon"), (account, "account")]
+
+
+def test_an_entity_whose_names_point_two_ways_joins_the_one_it_is_called_by(tmp_path: Path):
+    conn = sqlite3.connect(":memory:")
+    build(conn, _ambiguous_sources(tmp_path))
+
+    owner = conn.execute(
+        "SELECT e.canonical_name FROM facts f JOIN entities e ON e.id = f.entity_id").fetchone()[0]
+    assert owner == "Альфа"
+
+
+_BUILD_AND_DUMP = """
+import sqlite3, sys
+from pathlib import Path
+from world_index.build import build
+conn = sqlite3.connect(":memory:")
+build(conn, [(Path(sys.argv[1]), "canon"), (Path(sys.argv[2]), "account")])
+for row in conn.execute(
+        "SELECT e.canonical_name, a.alias FROM aliases a JOIN entities e ON e.id = a.entity_id "
+        "UNION ALL SELECT e.canonical_name, f.quote FROM facts f JOIN entities e ON e.id = f.entity_id "
+        "ORDER BY 1, 2"):
+    print(row)
+"""
+
+
+def test_the_build_does_not_depend_on_string_hashing(tmp_path: Path):
+    # Python randomises str hashes per process, so iterating a set of names
+    # used to pick a different entity, and a different spelling of a
+    # repeated alias, from one build to the next.
+    import os
+    import subprocess
+    import sys
+
+    sources = _ambiguous_sources(tmp_path)
+    root = Path(__file__).parent.parent
+    dumps = set()
+    for seed in range(6):
+        env = {**os.environ, "PYTHONHASHSEED": str(seed), "PYTHONPATH": str(root), "PYTHONIOENCODING": "utf-8"}
+        dumps.add(subprocess.run(
+            [sys.executable, "-c", _BUILD_AND_DUMP, str(sources[0][0]), str(sources[1][0])],
+            env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout)
+    assert len(dumps) == 1
+
+
 def test_a_folders_declared_layer_is_overridden_by_its_own_note_map(canon_dir: Path, tmp_path: Path):
     # One result/ can hold both: extraction records the layer per note and
     # combine_entities writes note_layers.json next to the schema files.
