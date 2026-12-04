@@ -278,7 +278,9 @@ The only tools that change a world. Ask in plain words ("that fact is wrong",
 Each correction is saved to `corrections.json` next to the world's `world.db`
 and applied to world.db at once. Every rebuild applies the file again, so a
 correction outlives re-extraction. It names its target by kind and name, or
-by note and quote — not by database id, which changes on every build. When
+by note and quote — not by database id, which changes on every build. A
+rename or change of kind that lands on an existing entity's kind and name
+merges the two, so their facts and relations aren't split. When
 re-extraction changes the data so a correction matches nothing, the build
 prints it and `list_corrections` shows it as `orphaned`; it is never dropped
 silently.

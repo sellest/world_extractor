@@ -91,6 +91,36 @@ def test_corrections_apply_in_order_so_a_later_one_can_use_a_new_name(result):
     assert conn.execute("SELECT COUNT(*) FROM aliases WHERE normalized = 'мира'").fetchone()[0] == 1
 
 
+def test_a_kind_change_onto_an_existing_namesake_merges_the_two(result):
+    _write(result / "factions.json", [
+        {"name": "Дозорные", "aliases": ["Дозор"], "source_names": ["Дозорные"], "kind": None, "leader": None,
+         "members": [], "based_at": None, "facts": [_quote("Дозорные охраняют ворота")]},
+    ])
+    _write(result / "relationships.json", [
+        {"from": "Мира", "to": "Дозорные", "nature": "служит", "quote": _quote("Мира служит в храме")},
+    ])
+    conn, status = _build(result, [
+        {"id": 1, "op": "set_kind", "entity": {"kind": "character", "name": "Дозорные"}, "kind": "faction"},
+        {"id": 2, "op": "add_fact", "entity": {"kind": "faction", "name": "Дозор"}, "text": "Их сто"},
+    ])
+    assert [s["status"] for s in status] == ["applied", "applied"]
+    rows = conn.execute("SELECT id, kind FROM entities WHERE canonical_name = 'Дозорные'").fetchall()
+    assert len(rows) == 1 and rows[0][1] == "faction"
+    assert _facts(conn, "Дозорные") == ["Дозорные охраняют ворота", "Их сто"]
+    # the character's relation now points at the one faction
+    assert conn.execute("SELECT to_entity_id FROM relations").fetchall() == [(rows[0][0],)]
+
+
+def test_a_rename_onto_an_existing_name_merges_the_two(result):
+    conn, _ = _build(result, [{"id": 1, "op": "rename", "entity": {"kind": "character", "name": "Векс"},
+                               "name": "мира"}])
+    assert conn.execute("SELECT COUNT(*) FROM entities WHERE kind = 'character' "
+                        "AND canonical_name IN ('Мира', 'Векс', 'мира')").fetchone()[0] == 1
+    assert sorted(_facts(conn, "Мира")) == ["Мира служит в храме", "Они пришли вдвоём", "Они пришли вдвоём"]
+    assert conn.execute("SELECT COUNT(*) FROM relations").fetchone()[0] == 0  # Мира→Векс became Мира→Мира
+    assert conn.execute("SELECT COUNT(*) FROM aliases WHERE normalized = 'векс'").fetchone()[0] == 1
+
+
 def test_deleting_an_entity_takes_its_facts_and_relations(result):
     conn, _ = _build(result, [{"id": 1, "op": "delete_entity", "entity": {"kind": "character", "name": "Векс"}}])
     assert conn.execute("SELECT COUNT(*) FROM entities WHERE canonical_name = 'Векс'").fetchone()[0] == 0

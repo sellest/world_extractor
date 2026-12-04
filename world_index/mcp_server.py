@@ -515,7 +515,8 @@ def set_field(field: str, value: str | None, name: str | None = None, id: int | 
 def rename_entity(new_name: str, name: str | None = None, id: int | None = None, kind: str | None = None,
                   world: str | None = None) -> str:
     """Correction: change the name an entity is shown under. Its old names
-    still find it."""
+    still find it. If another entity of the same kind already has that name,
+    the two become one."""
     return _record_for_entity(world, name, id, kind, {"op": "rename", "name": new_name})
 
 
@@ -523,7 +524,8 @@ def rename_entity(new_name: str, name: str | None = None, id: int | None = None,
 def change_kind(new_kind: str, name: str | None = None, id: int | None = None, kind: str | None = None,
                 world: str | None = None) -> str:
     """Correction: the entity is of another kind (e.g. a faction extracted as
-    a character)."""
+    a character). If an entity of that kind with the same name exists, the
+    two become one."""
     return _record_for_entity(world, name, id, kind, {"op": "set_kind", "kind": new_kind})
 
 

@@ -118,6 +118,41 @@ def _delete_facts(conn: sqlite3.Connection, fact_ids: list[int]) -> None:
         conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
 
 
+def _add_alias(conn: sqlite3.Connection, entity_id: int, name: str) -> None:
+    key = _normalize_name(name)
+    if not conn.execute("SELECT 1 FROM aliases WHERE entity_id = ? AND normalized = ?",
+                        (entity_id, key)).fetchone():
+        conn.execute("INSERT INTO aliases (entity_id, alias, normalized) VALUES (?, ?, ?)", (entity_id, name, key))
+
+
+def _merge_into_namesake(conn: sqlite3.Connection, entity_id: int) -> None:
+    """After a rename or a change of kind, an entity may now share its kind
+    and name with another one — "Дозорные" made a faction when the faction
+    "Дозорные" already exists. Two entities called the same would split the
+    facts between them, so this one folds into the other."""
+    name, kind = conn.execute("SELECT canonical_name, kind FROM entities WHERE id = ?", (entity_id,)).fetchone()
+    other = conn.execute(
+        "SELECT DISTINCT e.id FROM entities e JOIN aliases a ON a.entity_id = e.id "
+        "WHERE e.kind = ? AND a.normalized = ? AND e.id != ? ORDER BY e.id LIMIT 1",
+        (kind, _normalize_name(name), entity_id)).fetchone()
+    if other is None:
+        return
+    target = other[0]
+    conn.execute("UPDATE facts SET entity_id = ? WHERE entity_id = ?", (target, entity_id))
+    conn.execute("UPDATE observations SET entity_id = ? WHERE entity_id = ?", (target, entity_id))
+    conn.execute("UPDATE relations SET from_entity_id = ? WHERE from_entity_id = ?", (target, entity_id))
+    conn.execute("UPDATE relations SET to_entity_id = ? WHERE to_entity_id = ?", (target, entity_id))
+    # an edge between the two is now an edge from the entity to itself
+    conn.execute("DELETE FROM relations WHERE from_entity_id = ? AND to_entity_id = ?", (target, target))
+    for (alias,) in conn.execute("SELECT alias FROM aliases WHERE entity_id = ?", (entity_id,)).fetchall():
+        _add_alias(conn, target, alias)
+    # extracted beats inferred: the merged entity was written about if either was
+    conn.execute("UPDATE entities SET inferred = MIN(inferred, (SELECT inferred FROM entities WHERE id = ?)) "
+                 "WHERE id = ?", (entity_id, target))
+    conn.execute("DELETE FROM aliases WHERE entity_id = ?", (entity_id,))
+    conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
+
+
 def _apply(conn: sqlite3.Connection, c: dict) -> str | None:
     """Applies one correction; returns why it couldn't, or None."""
     op = c["op"]
@@ -146,13 +181,11 @@ def _apply(conn: sqlite3.Connection, c: dict) -> str | None:
                          "VALUES (?, ?, ?, NULL, ?)", (entity_id, c["field"], c["value"], c.get("layer", "canon")))
     elif op == "rename":
         conn.execute("UPDATE entities SET canonical_name = ? WHERE id = ?", (c["name"], entity_id))
-        key = _normalize_name(c["name"])
-        if not conn.execute("SELECT 1 FROM aliases WHERE entity_id = ? AND normalized = ?",
-                            (entity_id, key)).fetchone():
-            conn.execute("INSERT INTO aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
-                         (entity_id, c["name"], key))
+        _add_alias(conn, entity_id, c["name"])
+        _merge_into_namesake(conn, entity_id)
     elif op == "set_kind":
         conn.execute("UPDATE entities SET kind = ? WHERE id = ?", (c["kind"], entity_id))
+        _merge_into_namesake(conn, entity_id)
     elif op == "delete_entity":
         _delete_facts(conn, [r[0] for r in conn.execute("SELECT id FROM facts WHERE entity_id = ?", (entity_id,))])
         conn.execute("DELETE FROM relations WHERE from_entity_id = ? OR to_entity_id = ?", (entity_id, entity_id))
