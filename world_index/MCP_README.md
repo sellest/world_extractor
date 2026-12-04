@@ -261,7 +261,7 @@ same name, and an answer that draws on both says which part came from where.
 
 ## Corrections
 
-The only tools that change a world. Ask in plain words ("that fact is wrong",
+The only tools that change a world's facts. Ask in plain words ("that fact is wrong",
 "Mira is a merchant, not a priestess") and the model calls one of:
 
 | Tool | Does |
@@ -284,6 +284,30 @@ merges the two, so their facts and relations aren't split. When
 re-extraction changes the data so a correction matches nothing, the build
 prints it and `list_corrections` shows it as `orphaned`; it is never dropped
 silently.
+
+## Entity types
+
+A world's own entity types are added here rather than in the dashboard: the
+model can look at the notes, link the new type to the existing ones, and try
+it before the whole world pays for it. Ask in plain words ("I want to track
+temples: whom each serves and who its priests are"). The model reads
+`type_guide` ([entity_type_guide.md](entity_type_guide.md)) and follows it.
+
+| Tool | Does |
+|---|---|
+| `type_guide` | the procedure the model follows to design a type with you |
+| `list_types` | the world's types as YAML: fields, and the types they link to |
+| `preview_type` | checks a draft and shows its YAML entry and the exact prompt, without saving |
+| `add_type` / `update_type` | saves a new type / changes one added for this world (fields can link to other types and make relations) |
+| `set_type_enabled` / `remove_type` | switches a type off or on / deletes one added for this world |
+| `estimate_type` | what extracting the type from every chosen note would send, with no model call |
+| `try_type` | **paid:** extracts the type from 1–3 notes and shows what it found; the model asks before each call |
+
+Saving a type extracts nothing. The next "Update world" extracts it from
+every chosen note, which is paid. A trial's results are cached and reused if
+the type is not changed afterwards. Default types (characters, locations,
+items, factions, events) have hand-written prompts and can only be switched
+off or on. A new type links to them, not the other way round.
 
 ## Notes
 

@@ -121,10 +121,18 @@ take precedence for questions about that world.
 ## Corrections
 
 The correction tools (`delete_fact`, `add_fact`, `set_field`, `rename_entity`,
-`change_kind`, `delete_entity`) are the only ones that change a world. Use them
+`change_kind`, `delete_entity`) are the only ones that change a world's facts. Use them
 only when the user asks to fix something, never to tidy data on your own
 judgement, and confirm before deleting an entity. A correction is saved next to
 the world's database and applied again after every rebuild, so it survives
 re-extraction. `list_corrections` shows which ones still match; report an
 `orphaned` one to the user rather than silently remaking it. A fact added by
 hand is the user's statement, not a quote: never cite it as coming from a note.
+
+## Entity types
+
+The type tools change what the world extracts from its notes, which changes
+what the next update pays for. Use them only when the user wants to track a
+new kind of thing or change one. Call `type_guide` first and follow it. Save a
+type only after the user agrees to it. `try_type` calls the paid model: every
+call needs the user's yes, for those notes. Never run an update yourself.

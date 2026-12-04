@@ -23,6 +23,7 @@
 #                required: true — the model must always fill it in
 #                link: [types] — the value names an entity of these types;
 #                  it becomes a relation in the database, called `edge`
+#                describe — what the field holds, for a generated prompt
 #                observe: false — do not also store a single-valued link as
 #                  a plain observation
 

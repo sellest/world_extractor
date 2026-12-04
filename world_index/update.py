@@ -97,7 +97,7 @@ def _globs(folders: list[str]) -> list[str]:
     return [f"{folder.rstrip('/')}/*" for folder in folders] or ["*"]
 
 
-def _literal(note: str) -> str:
+def literal_glob(note: str) -> str:
     """A glob matching exactly this note, whatever characters its name has."""
     return "".join(f"[{ch}]" if ch in "*?[" else ch for ch in note)
 
@@ -126,7 +126,7 @@ def estimate(name: str, base: Settings, *, folders: list[str] | None = None, lay
         return plan(_settings(base, paths, layer or CANON), schemas, _globs(folders or []))
     total: dict = {}
     for settings, notes in runs:
-        for key, value in plan(settings, schemas, [_literal(n) for n in notes]).items():
+        for key, value in plan(settings, schemas, [literal_glob(n) for n in notes]).items():
             total[key] = total.get(key, 0) + value if isinstance(value, int) else value
     return total
 
@@ -157,7 +157,7 @@ def update(
 
     def extract() -> str:
         units = []
-        for run_settings, globs in ([(s, [_literal(n) for n in notes]) for s, notes in runs] if runs is not None
+        for run_settings, globs in ([(s, [literal_glob(n) for n in notes]) for s, notes in runs] if runs is not None
                                     else [(settings, _globs(folders))]):
             units += run(run_settings, client or make_client(run_settings), schemas=schemas, only_glob=globs,
                          status_path=status_path).units
