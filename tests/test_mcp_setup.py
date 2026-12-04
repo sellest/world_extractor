@@ -13,7 +13,7 @@ def test_default_config_path_windows(monkeypatch):
     monkeypatch.setattr(ms.sys, "platform", "win32")
     monkeypatch.setenv("APPDATA", r"C:\Users\someone\AppData\Roaming")
     path = ms.default_config_path()
-    assert path == Path(r"C:\Users\someone\AppData\Roaming\Claude\claude_desktop_config.json")
+    assert path == Path(r"C:\Users\someone\AppData\Roaming") / "Claude" / "claude_desktop_config.json"
 
 
 def test_default_config_path_macos(monkeypatch):
@@ -29,16 +29,16 @@ def test_build_world_server_entry_with_db_path():
         Path("D:/world.db"), python_exe=Path("D:/venv/python.exe"), repo_root=Path("D:/repo"),
     )
     assert entry == {
-        "command": "D:\\venv\\python.exe",
+        "command": str(Path("D:/venv/python.exe")),
         "args": ["-m", "world_index.mcp_server"],
-        "cwd": "D:\\repo",
-        "env": {"PYTHONPATH": "D:\\repo", "WORLD_DB": "D:\\world.db"},
+        "cwd": str(Path("D:/repo")),
+        "env": {"PYTHONPATH": str(Path("D:/repo")), "WORLD_DB": str(Path("D:/world.db"))},
     }
 
 
 def test_build_world_server_entry_always_sets_pythonpath():
     entry = ms.build_world_server_entry(None, python_exe=Path("D:/venv/python.exe"), repo_root=Path("D:/repo"))
-    assert entry["env"] == {"PYTHONPATH": "D:\\repo"}
+    assert entry["env"] == {"PYTHONPATH": str(Path("D:/repo"))}
     assert "WORLD_DB" not in entry["env"]
 
 

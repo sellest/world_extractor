@@ -85,7 +85,13 @@ def archive(prompts_dir: Path, name: str) -> Path | None:
     # Milliseconds, not seconds: two saves in the same second are normal
     # while editing, and a colliding name would overwrite the older copy —
     # the one thing an archive must never do.
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+    # Saves within one millisecond happen too (scripts, fast machines): a
+    # counter keeps their stamps distinct and still sorting oldest to newest.
+    base = stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+    n = 0
+    while any(folder.glob(f"{stamp}_*.md")):
+        n += 1
+        stamp = f"{base}-{n:03d}"
     dest = folder / f"{stamp}_{version}.md"
     shutil.copy2(source, dest)
     return dest
