@@ -18,6 +18,7 @@ from pathlib import Path
 
 from extraction_pipeline.layers import ALL_LAYERS
 
+from . import manage
 from . import note_context as nc
 from . import worlds
 from . import query as q
@@ -194,7 +195,7 @@ def main() -> None:
     common_sub.add_argument("--quiet", action="store_true", default=argparse.SUPPRESS)
     common_sub.add_argument("--positions", action="store_true", default=argparse.SUPPRESS)
 
-    parser = argparse.ArgumentParser(prog="world", description="Query the world index (see CAMPAIGN_INDEX_SPEC.md).", parents=[common_top])
+    parser = argparse.ArgumentParser(prog="world", description="Query and manage worlds: queries, plus worlds/create/update/types/fix (see CLI_README.md).", parents=[common_top])
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("who", parents=[common_sub]); p.add_argument("name", nargs="?"); p.add_argument("--id", type=int); p.add_argument("--layer"); p.add_argument("--kind")
@@ -218,15 +219,15 @@ def main() -> None:
     p = sub.add_parser("read-note", parents=[common_sub], help="a whole note, paged")
     p.add_argument("path", help="note path as stored, e.g. journals/player_journal.md")
     p.add_argument("--chars", type=int, default=8000, help="characters per page (default 8000)")
+    manage.add_parsers(sub, common_sub)
 
     args = parser.parse_args()
-    valid_kinds = {"character", "location", "item", "faction", "event", "thread"}
-    valid_layers = set(ALL_LAYERS)
-    for attr, valid in (("kind", valid_kinds), ("layer", valid_layers)):
-        val = getattr(args, attr, None)
-        if val and val not in valid:
-            print(f"error: invalid --{attr} {val!r}, must be one of {sorted(valid)}", file=sys.stderr)
-            sys.exit(1)
+    if args.command in manage.COMMANDS:
+        sys.exit(manage.run(args))
+    layer = getattr(args, "layer", None)
+    if layer and layer not in ALL_LAYERS:
+        print(f"error: invalid --layer {layer!r}, must be one of {sorted(ALL_LAYERS)}", file=sys.stderr)
+        sys.exit(1)
     if args.command in ("who", "facts", "related", "where") and not args.name and args.id is None:
         print(f"error: {args.command} needs a name or --id", file=sys.stderr)
         sys.exit(1)
@@ -242,6 +243,12 @@ def main() -> None:
             sys.exit(1)
 
     conn = _connect(db_path)
+    # Kinds are the entity types this world was built with, not a fixed list.
+    kind = getattr(args, "kind", None)
+    kinds = {row[0] for row in conn.execute("SELECT DISTINCT kind FROM entities")}
+    if kind and kind not in kinds:
+        print(f"error: invalid --kind {kind!r}, this world has {sorted(kinds)}", file=sys.stderr)
+        sys.exit(1)
     handlers = {
         "who": cmd_who, "facts": cmd_facts, "search": cmd_search, "related": cmd_related,
         "threads": cmd_threads, "timeline": cmd_timeline, "where": cmd_where, "unexecuted": cmd_unexecuted,

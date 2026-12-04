@@ -1,0 +1,181 @@
+"""
+Updating a world: the whole pipeline in one call, without the dashboard.
+
+Five steps — extract notes, merge each note's chunks, group name variants,
+combine entities, build world.db. `world update` runs them from the command
+line, and the dashboard's "Update world" button runs that same command, so an
+agent and a person get exactly the same result.
+
+A run can stop part-way (an error, a stop request, a closed window) and the
+next run resumes at the first unfinished step, as long as the notes and the
+options are unchanged. Extraction resumes on its own anyway: every finished
+unit is cached. The checkpoint lives with the world, in
+process/update_state.json, so the CLI and the dashboard share it.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from extraction_pipeline import combine_entities, entity_types, merge
+from extraction_pipeline import group_names
+from extraction_pipeline.cache import atomic_write_json
+from extraction_pipeline.config import Settings
+from extraction_pipeline.layers import CANON
+from extraction_pipeline.providers import make_client
+from extraction_pipeline.runner import plan, run
+
+from . import worlds
+from .build import build_to
+
+STATE_NAME = "update_state.json"
+STEPS = ("Extract notes", "Merge notes", "Group names", "Combine entities", "Build database")
+
+
+class UpdateStopped(Exception):
+    pass
+
+
+def state_path(paths: worlds.WorldPaths) -> Path:
+    return paths.process / STATE_NAME
+
+
+def load_state(paths: worlds.WorldPaths) -> dict:
+    path = state_path(paths)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def invalidate(paths: worlds.WorldPaths) -> None:
+    """Running a single step by hand can change files a saved checkpoint
+    depends on, so the next update starts over (keeping when the last one
+    finished)."""
+    state = load_state(paths)
+    if state.get("status") in ("running", "failed", "stopped"):
+        atomic_write_json(state_path(paths), {"status": "idle", "next_step": 0, "summary": {},
+                                              "last_completed": state.get("last_completed")})
+
+
+def source_signature(vault: Path, folders: list[str], options: dict) -> str:
+    """Changed notes or options invalidate a partially completed update."""
+    files = []
+    for path in sorted(vault.rglob("*.md")):
+        relative = path.relative_to(vault)
+        if folders and not any(relative.is_relative_to(Path(folder)) for folder in folders):
+            continue
+        stat = path.stat()
+        files.append((relative.as_posix(), stat.st_size, stat.st_mtime_ns))
+    payload = json.dumps([files, options], sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def world_paths(name: str) -> tuple[worlds.WorldPaths, list[tuple[Path, str]]]:
+    """A registered world's folders and the result/ folders it builds from."""
+    entry = worlds.load_registry().get(name)
+    if entry is None:
+        raise ValueError(f"unknown world {name!r}; registered: {', '.join(sorted(worlds.load_registry())) or 'none'}")
+    paths = worlds.entry_paths(entry)
+    if paths is None:
+        raise ValueError(f"world {name!r} has only a database path; give it a notes folder and an output "
+                         "folder first (world create)")
+    return paths, worlds.entry_sources(entry)
+
+
+def _settings(base: Settings, paths: worlds.WorldPaths, layer: str) -> Settings:
+    return base.model_copy(update={"vault_path": paths.vault, "output_path": paths.out, "layer": layer})
+
+
+def _globs(folders: list[str]) -> list[str]:
+    return [f"{folder.rstrip('/')}/*" for folder in folders] or ["*"]
+
+
+def estimate(name: str, base: Settings, *, folders: list[str] | None = None, layer: str = CANON,
+             schemas: list[str] | None = None) -> dict:
+    """What `update` would extract, without calling any model."""
+    paths, _ = world_paths(name)
+    return plan(_settings(base, paths, layer), schemas, _globs(folders or []))
+
+
+def update(
+    name: str, base: Settings, *, folders: list[str] | None = None, layer: str = CANON,
+    schemas: list[str] | None = None, status_path: Path | None = None, stop_path: Path | None = None,
+    on_step: Callable[[int, str], None] | None = None, client=None,
+) -> dict:
+    """Runs every step still to do and returns the saved state.
+
+    `status_path` receives the extraction's live progress (the same file
+    `extraction_pipeline.cli --status-file` writes). A file at `stop_path`
+    asks the run to stop before its next step. `client` replaces the
+    configured model client, for tests."""
+    paths, sources = world_paths(name)
+    folders = list(folders or [])
+    settings = _settings(base, paths, layer)
+    registry = entity_types.for_output(paths.out)
+    schemas = list(schemas or registry.schemas)
+    prompts = {p.name: p.read_text(encoding="utf-8") for p in settings.prompts_dir.glob("*.md")}
+    signature = source_signature(paths.vault, folders, {
+        "settings": settings.model_dump(mode="json"), "folders": folders, "layer": layer, "schemas": schemas,
+        "prompts": prompts, "sources": [(str(p), l) for p, l in sources],
+    })
+
+    def extract() -> str:
+        report = run(settings, client or make_client(settings), schemas=schemas, only_glob=_globs(folders),
+                     status_path=status_path)
+        reused = sum(1 for u in report.units if u.skipped_cached)
+        quarantined = sum(1 for u in report.units if u.quarantined)
+        text = f"{len(report.units) - reused} units extracted, {reused} reused"
+        return text + (f", {quarantined} quarantined" if quarantined else "")
+
+    def merge_step() -> str:
+        return f"{len(merge.merge_all(paths.process, schemas))} note/type groups"
+
+    def group() -> str:
+        report = group_names.ensure_frontier_groups(paths.merged, paths.name_groups, settings,
+                                                    registry.reference_fields())
+        action = "reused" if report.get("reused") else "saved"
+        return f"{action} {len(report['groups'])} name groups"
+
+    def combine() -> str:
+        return f"{len(combine_entities.combine_all(paths.merged, paths.name_groups, paths.result))} files"
+
+    def build() -> str:
+        missing = [str(p) for p, _ in sources if not p.is_dir()]
+        if missing:
+            raise RuntimeError("missing result folders: " + ", ".join(missing))
+        report = build_to(sources, paths.db)
+        orphaned = sum(1 for c in report["corrections"] if c["status"] == "orphaned")
+        return (f"{report['row_counts']['entities']} entities, {report['row_counts']['facts']} facts"
+                + (f"; {orphaned} corrections no longer match" if orphaned else ""))
+
+    functions = (extract, merge_step, group, combine, build)
+    previous = load_state(paths)
+    if previous.get("signature") == signature and previous.get("status") != "completed":
+        state = previous
+    else:
+        state = {"signature": signature, "next_step": 0, "summary": {},
+                 "last_completed": previous.get("last_completed")}
+
+    def save() -> None:
+        atomic_write_json(state_path(paths), state)
+
+    try:
+        for index in range(state["next_step"], len(STEPS)):
+            if stop_path is not None and stop_path.exists():
+                raise UpdateStopped("stopped; run update again to continue")
+            state.update(status="running", step=index, stage=STEPS[index], error=None)
+            save()
+            if on_step:
+                on_step(index, STEPS[index])
+            state["summary"][STEPS[index]] = functions[index]()
+            state["next_step"] = index + 1
+            save()
+        state.update(status="completed", error=None, last_completed=datetime.now().isoformat(timespec="seconds"))
+        save()
+        return state
+    except BaseException as error:
+        state.update(status="stopped" if isinstance(error, (UpdateStopped, KeyboardInterrupt)) else "failed",
+                     error=str(error))
+        save()
+        raise

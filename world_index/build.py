@@ -510,6 +510,32 @@ def backup_existing(out_path: Path) -> Path | None:
     return dest
 
 
+def build_to(sources: list[tuple[Path, str]], out: Path) -> dict:
+    """Builds the database at `out` from these result/ folders and the
+    world's corrections.json, keeping the database it replaces in backup/.
+    The report's "backup" is that copy's path, or None on a first build."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Write to a temp file and rename on success (D2.2) — an interrupted
+    # build must never leave a half-populated database at `out`.
+    fd, tmp_name = tempfile.mkstemp(dir=out.parent, prefix=".tmp-", suffix=".db")
+    os.close(fd)
+    try:
+        conn = sqlite3.connect(tmp_name)
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            report = build(conn, sources, corrections_file.load(corrections_file.path_for(out)))
+        finally:
+            conn.close()
+        # only once the new database is known-good, so a failed build never
+        # costs you the working one
+        report["backup"] = backup_existing(out)
+        _replace_with_retry(tmp_name, out)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return report
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # names are often non-ASCII; Windows consoles default to a codepage that can't print them
     parser = argparse.ArgumentParser(description="Build world.db from one or more result/ folders.")
@@ -539,25 +565,8 @@ def main() -> None:
             f"world.db to, e.g. {args.out / 'world.db'}"
         )
 
-    # Write to a temp file and rename on success (D2.2) — an interrupted
-    # build must never leave a half-populated database at --out.
-    fd, tmp_name = tempfile.mkstemp(dir=args.out.parent, prefix=".tmp-", suffix=".db")
-    os.close(fd)
-    try:
-        conn = sqlite3.connect(tmp_name)
-        conn.execute("PRAGMA foreign_keys = ON")
-        try:
-            report = build(conn, sources, corrections_file.load(corrections_file.path_for(args.out)))
-        finally:
-            conn.close()
-        # only once the new database is known-good, so a failed build never
-        # costs you the working one
-        backup = backup_existing(args.out)
-        _replace_with_retry(tmp_name, args.out)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
-
+    report = build_to(sources, args.out)
+    backup = report["backup"]
     print(f"built {args.out}")
     if backup:
         print(f"previous database backed up to {backup}")

@@ -72,6 +72,27 @@ def entity_target(conn: sqlite3.Connection, entity_id: int) -> dict:
     return {"kind": row[1], "name": row[0]}
 
 
+class AmbiguousEntity(ValueError):
+    """More than one entity answers to the name; `candidates` are their rows."""
+
+    def __init__(self, name: str, candidates: list):
+        super().__init__(f"{name!r} names {len(candidates)} entities; pass an id or a kind")
+        self.candidates = candidates
+
+
+def resolve_entity(conn: sqlite3.Connection, name: str | None, id: int | None, kind: str | None) -> dict:
+    """The target for an entity given as a user names it — by name (any
+    alias) or by id, optionally narrowed by kind."""
+    from . import query  # query imports build, which imports this module
+
+    candidates = query._resolve(conn, name, id, kind, None)
+    if not candidates:
+        raise ValueError(f"no entity {name if id is None else id!r}" + (f" of kind {kind!r}" if kind else ""))
+    if len(candidates) > 1:
+        raise AmbiguousEntity(name or "", candidates)
+    return entity_target(conn, candidates[0]["id"])
+
+
 def fact_target(conn: sqlite3.Connection, fact_id: int) -> dict:
     row = conn.execute(
         "SELECT e.canonical_name, e.kind, f.note_path, f.quote FROM facts f "

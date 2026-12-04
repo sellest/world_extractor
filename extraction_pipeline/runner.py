@@ -306,6 +306,28 @@ def _build_jobs(notes: list[NoteFile], schemas: list[str], prompts: dict, settin
     return jobs
 
 
+def plan(settings: Settings, schemas: list[str] | None = None,
+         only_glob: str | list[str] | None = None) -> dict:
+    """What a run would send to the model, from file reads only: no call is
+    made, so this is free. `characters` counts the note text of the units
+    still to extract (each also carries its prompt). A note that only moved
+    counts as work here, though run() will copy its old output instead."""
+    schemas, prompts, _ = _passes(settings, schemas)
+    notes = discover(settings, only_glob)
+    if only_glob:
+        globs = [only_glob] if isinstance(only_glob, str) else only_glob
+        notes = [n for n in notes if any(fnmatch.fnmatch(n.note_path, g) for g in globs)]
+    jobs = _build_jobs(notes, schemas, prompts, settings)
+    pending = [(chunk, prompt_body) for note, schema_name, chunk, prompt_version, prompt_body in jobs
+               if not _job_is_cached(note, schema_name, chunk.chunk_index, prompt_version, settings)]
+    return {
+        "notes": len(notes), "units": len(jobs), "to_extract": len(pending),
+        "characters": sum(len(chunk.text) for chunk, _ in pending),
+        "prompt_characters": sum(len(prompt_body) for _, prompt_body in pending),
+        "model": settings.model, "provider": settings.provider,
+    }
+
+
 def run(
     settings: Settings,
     client: ModelClient,

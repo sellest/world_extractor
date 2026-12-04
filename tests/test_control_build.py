@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from world_index.worlds import WorldPaths
-from extraction_pipeline.control.world_pipeline import WorldPipeline
 
 
 @pytest.fixture
@@ -83,73 +82,74 @@ def test_run_all_skips_model_by_default_and_uses_selected_schemas(dashboard):
     assert all(t.cancel.called for t in timers)
 
 
-@pytest.mark.parametrize("extraction_fails", [False, True])
-def test_world_workflow_waits_for_extraction_and_stops_on_failure(dashboard, monkeypatch, tmp_path, extraction_fails):
+class _FakeProcess:
+    """Stands in for the `world update` child process: runs one poll cycle,
+    then exits with `code`."""
+
+    def __init__(self, code: int):
+        self.code, self.polls, self.returncode = code, 0, None
+        self.terminate = Mock()
+
+    def poll(self):
+        self.polls += 1
+        if self.polls > 1:
+            self.returncode = self.code
+        return self.returncode
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_world_update_runs_the_cli_command_and_reports_its_result(dashboard, monkeypatch, tmp_path, exit_code):
     app, paths, _ = dashboard
-    paths.vault.mkdir()
-    pipeline = WorldPipeline(tmp_path / "updates.json")
-    monkeypatch.setattr(app, "world_pipeline", pipeline)
+    monkeypatch.setattr(app, "STATE_DIR", tmp_path / "state")
+    for name in ("WORLD_STATUS", "WORLD_STOP", "WORLD_LOG"):
+        monkeypatch.setattr(app, name, tmp_path / "state" / getattr(app, name).name)
     monkeypatch.setattr(app, "_world_running", False)
     monkeypatch.setattr(app, "_world_issue", lambda *_: None)
+    monkeypatch.setattr(app, "world_select", Mock(value="Test"))
     monkeypatch.setattr(app, "world_folder_select", Mock(value=["Journal"]))
     monkeypatch.setattr(app, "world_layer_select", Mock(value="account"))
     for name in ("world_ready_label", "world_status_label", "world_progress", "world_summary_label"):
         monkeypatch.setattr(app, name, Mock())
-    calls = []
+    launched = []
 
-    async def extract(*args):
-        calls.append("extract started")
-        await asyncio.sleep(0)
-        if extraction_fails:
-            raise RuntimeError("model unavailable")
-        calls.append("extract finished")
-        return "2 notes"
+    def popen(cmd, **kwargs):
+        launched.append(cmd)
+        if exit_code:
+            kwargs["stdout"].write("error: model unavailable\n")
+        return _FakeProcess(exit_code)
 
-    monkeypatch.setattr(app, "_extract_world", extract)
-
-    def merge(*args):
-        assert calls[-1] == "extract finished"
-        calls.append("merge")
-        return []
-
-    app.merge_mod.merge_all.side_effect = merge
-    monkeypatch.setattr(app.gn, "ensure_frontier_groups", Mock(return_value={"groups": []}))
+    monkeypatch.setattr(app.subprocess, "Popen", popen)
     asyncio.run(app.do_world_update())
-    record = pipeline.get(app._world_key(paths))
+
+    cmd = launched[0]
+    assert cmd[1:6] == ["-m", "world_index.cli", "update", "--world", "Test"]
+    assert cmd[cmd.index("--layer") + 1] == "account" and cmd[cmd.index("--only") + 1] == "Journal"
+    assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--schema"] == list(app._ui_schemas(paths))
     assert not app._world_running
-    if extraction_fails:
-        assert record["status"] == "failed" and record["next_step"] == 0
-        app.merge_mod.merge_all.assert_not_called()
-        app.fn.build_world_db.assert_not_called()
+    if exit_code:
+        assert "model unavailable" in app.world_status_label.set_text.call_args.args[0]
     else:
-        assert record["status"] == "completed"
-        assert calls == ["extract started", "extract finished", "merge"]
-        app.gn.ensure_frontier_groups.assert_called_once()
-        app.ce.combine_all.assert_called_once()
-        app.fn.build_world_db.assert_called_once()
+        app.ui.notify.assert_called_with("World updated")
 
 
-@pytest.mark.parametrize("exit_code, stopped", [(0, False), (1, False), (0, True)])
-def test_world_extraction_checks_its_own_job_result(dashboard, monkeypatch, exit_code, stopped):
-    app, paths, _ = dashboard
-    queue = Mock(active=None)
-    queue.start_exclusive_job.return_value = SimpleNamespace(id="own-job")
-    queue.get_history.return_value = [
-        {"id": "different-job", "exit_code": 0},
-        {"id": "own-job", "exit_code": exit_code, "stopped_by_user": stopped,
-         "log_tail": "model error", "final_status": {"done": 3}},
-    ]
-    monkeypatch.setattr(app, "qm", queue)
-    monkeypatch.setattr(app, "_world_stop_requested", False)
-    if stopped:
-        with pytest.raises(app.PipelineStopped):
-            asyncio.run(app._extract_world(paths, ["Journal"], "account"))
-    elif exit_code:
-        with pytest.raises(RuntimeError, match="model error"):
-            asyncio.run(app._extract_world(paths, ["Journal"], "account"))
+@pytest.mark.parametrize("stage", [0, 2])
+def test_stopping_kills_extraction_but_lets_a_later_step_finish(dashboard, monkeypatch, tmp_path, stage):
+    app, _, _ = dashboard
+    monkeypatch.setattr(app, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(app, "WORLD_STOP", tmp_path / "stop")
+    process = _FakeProcess(0)
+    monkeypatch.setattr(app, "_world_process", process)
+    monkeypatch.setattr(app, "_world_running", True)
+    monkeypatch.setattr(app, "_world_stage", stage)
+    for name in ("world_status_label", "world_stop_button"):
+        monkeypatch.setattr(app, name, Mock())
+    app.do_world_stop()
+    if stage == 0:
+        process.terminate.assert_called_once()
+        assert not (tmp_path / "stop").exists()
     else:
-        assert asyncio.run(app._extract_world(paths, ["Journal"], "account")) == "3 units processed"
-    assert queue.start_exclusive_job.call_args.args == (str(paths.vault), str(paths.root), ["Journal/*"], list(app.UI_SCHEMAS), "account")
+        process.terminate.assert_not_called()
+        assert (tmp_path / "stop").exists()
 
 
 def test_alias_check_opt_in_pauses_and_continues_once_settled(dashboard, monkeypatch):
