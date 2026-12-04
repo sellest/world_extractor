@@ -237,3 +237,26 @@ def test_cli_key_model_and_check(monkeypatch, capsys, tmp_path):
     assert out.strip() == "openai/some-model"
     code, out = run("check")
     assert "[ok] ChatGPT key: home" in out and "[ok] model: openai/some-model" in out
+
+
+def test_stop_now_stops_at_the_step_the_update_is_on(world, tmp_path):
+    class Process:
+        terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.terminated = True
+
+    runner = WorldRun(tmp_path / "state")
+    runner.name, runner.process = "Test", Process()
+    world.process.mkdir(parents=True, exist_ok=True)
+    wu.state_path(world).write_text(json.dumps({"status": "running", "step": 0}), encoding="utf-8")
+    runner.stop_now()
+    assert runner.process.terminated and not runner.stop_path.exists()  # extraction: at once, the rest is cached
+
+    runner.process = Process()
+    wu.state_path(world).write_text(json.dumps({"status": "running", "step": 3}), encoding="utf-8")
+    runner.stop_now()
+    assert not runner.process.terminated and runner.stop_path.exists()  # a later step finishes first

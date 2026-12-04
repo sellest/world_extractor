@@ -90,6 +90,10 @@ The first start takes a minute while uv sets up Python and the dependencies
 in `.venv`; later starts are immediate. It opens <http://127.0.0.1:8801> in your browser.
 The interface is in English or Russian (the switch is in the header).
 
+To quit, press the power button in the header, or just close the tab: with no tab
+open for 30 seconds the dashboard quits by itself, unless a world update is still
+running.
+
 1. Open **Settings** (the gear in the header), choose Claude or ChatGPT, save
    your API key, and select a model available to your account.
 2. On **Worlds**, press **Create world** and choose your Markdown notes folder
