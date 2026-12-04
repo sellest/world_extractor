@@ -33,7 +33,7 @@ def test_add_world_adds_and_preserves_existing(tmp_path):
     result = registry.add_world("B", Path("D:/b"), Path("D:/b/Context"), path=path)
 
     assert result["A"] == {"vault": "D:/a", "out": "D:/a/Context"}
-    assert result["B"] == {"vault": "D:\\b", "out": "D:\\b\\Context"}
+    assert result["B"] == {"vault": str(Path("D:/b")), "out": str(Path("D:/b/Context"))}
     assert registry.load_registry(path) == result
 
 
@@ -43,7 +43,7 @@ def test_add_world_overwrites_same_name(tmp_path):
 
     result = registry.add_world("A", Path("D:/new"), Path("D:/new/Context"), path=path)
 
-    assert result == {"A": {"vault": "D:\\new", "out": "D:\\new\\Context"}}
+    assert result == {"A": {"vault": str(Path("D:/new")), "out": str(Path("D:/new/Context"))}}
 
 
 def test_remove_world(tmp_path):
@@ -118,14 +118,14 @@ def test_add_world_records_extra_sources(tmp_path):
         sources=[{"path": Path("D:/v/Context/Player_Journal/result"), "layer": "account"}], path=path,
     )
     assert result["T"]["sources"] == [
-        {"path": "D:\\v\\Context\\Player_Journal\\result", "layer": "account"}
+        {"path": str(Path("D:/v/Context/Player_Journal/result")), "layer": "account"}
     ]
 
 
 def test_add_world_omits_empty_sources(tmp_path):
     path = tmp_path / "worlds.json"
     result = registry.add_world("S", Path("D:/v"), Path("D:/v/Context"), path=path)
-    assert result["S"] == {"vault": "D:\\v", "out": "D:\\v\\Context"}
+    assert result["S"] == {"vault": str(Path("D:/v")), "out": str(Path("D:/v/Context"))}
 
 
 def test_a_legacy_entry_has_no_sources_to_build_from():

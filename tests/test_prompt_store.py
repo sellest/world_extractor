@@ -65,6 +65,22 @@ def test_backups_are_listed_newest_first(prompts: Path):
     assert versions == ["1.8.0", "1.7.0", "1.6.0"]  # each save archives the text it replaced
 
 
+def test_saves_within_one_millisecond_still_list_newest_first(prompts: Path, monkeypatch):
+    from datetime import datetime
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, 12, 0, 0, 123000)
+
+    monkeypatch.setattr(ps, "datetime", Frozen)
+    for version in ("1.7.0", "1.8.0", "1.9.0"):
+        ps.save_prompt(prompts, "characters", PROMPT.replace("1.6.0", version))
+
+    versions = [b["version"] for b in ps.list_backups(prompts, "characters")]
+    assert versions == ["1.8.0", "1.7.0", "1.6.0"]
+
+
 def test_restoring_a_backup_brings_the_old_text_back_and_is_itself_undoable(prompts: Path):
     ps.save_prompt(prompts, "characters", PROMPT.replace("1.6.0", "2.0.0").replace("every named character", "nothing"))
     oldest = ps.list_backups(prompts, "characters")[-1]["path"]
