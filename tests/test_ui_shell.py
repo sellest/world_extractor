@@ -198,3 +198,42 @@ def test_cli_connect_check_names_each_app(monkeypatch, capsys, tmp_path):
         cli.main()
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.splitlines() == ["Claude Desktop: missing", "ChatGPT desktop / Codex: missing"]
+
+
+def test_cli_key_model_and_check(monkeypatch, capsys, tmp_path):
+    import io
+    import sys
+
+    from extraction_pipeline import api_keys, config
+    from extraction_pipeline.control import mcp_setup
+    from world_index import cli
+
+    monkeypatch.setenv("WORLD_REGISTRY", str(tmp_path / "worlds.json"))
+    monkeypatch.setenv("WORLD_API_KEYS", str(tmp_path / "keys.json"))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(mcp_setup, "default_config_path", lambda client="claude": tmp_path / f"{client}.cfg")
+    local = tmp_path / "config.local.yaml"
+    local.write_text((Path(config.__file__).with_name("config.yaml")).read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(manage, "default_config_path", lambda: local)
+    monkeypatch.setattr(manage, "ensure_local_config", lambda: local)
+
+    def run(*argv, stdin=""):
+        monkeypatch.setattr(sys, "argv", ["world", *argv])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        captured = capsys.readouterr()
+        return exit_info.value.code, captured.out + captured.err
+
+    code, out = run("check")
+    assert code == 1 and "[!!] ChatGPT key: none" in out and "[!!] worlds: none" in out
+    code, out = run("key", "--provider", "openai", "--name", "home", stdin="sk-secret-test\n")
+    assert code == 0 and "sk-secret-test" not in out and api_keys.key_for("openai") == "sk-secret-test"
+    code, out = run("key", "--list", "--provider", "openai")
+    assert out.strip() == "ChatGPT keys: home; in use: home"
+    code, out = run("model", "--provider", "openai", "--model", "some-model")
+    assert code == 0 and 'model: "some-model"' in local.read_text(encoding="utf-8")
+    code, out = run("model")
+    assert out.strip() == "openai/some-model"
+    code, out = run("check")
+    assert "[ok] ChatGPT key: home" in out and "[ok] model: openai/some-model" in out

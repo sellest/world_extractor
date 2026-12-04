@@ -2,6 +2,9 @@
 The `world` CLI's management commands: everything the dashboard does to a
 world, for agents and scripts. The dashboard calls the same functions.
 
+    key --provider P            save an API key, read from stdin or a hidden prompt (never an argument)
+    model [--provider P --model M]  the model every extraction uses; --list asks the provider (free)
+    check                       is everything set up: key, model, worlds, chat apps
     worlds                      list registered worlds
     create NAME --notes --out   register a world
     edit NAME [--notes] [--out] point a world at other folders (its results move along)
@@ -26,17 +29,32 @@ import sys
 from pathlib import Path
 
 from extraction_pipeline import entity_types
-from extraction_pipeline.config import default_config_path, load_settings
+from extraction_pipeline.config import default_config_path, ensure_local_config, load_settings
 from extraction_pipeline.layers import CANON, EXTRACTABLE_LAYERS
-from extraction_pipeline.providers import ProviderConfigError
+from extraction_pipeline import api_keys
+from extraction_pipeline.providers import PROVIDERS, ProviderConfigError, list_models
 
 from . import corrections, notes_selection, query, render, update as world_update, world_types, worlds
 
-COMMANDS = ("worlds", "create", "edit", "notes", "update", "types", "fix", "connect")
+COMMANDS = ("key", "model", "check", "worlds", "create", "edit", "notes", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
 
 
 def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
+    p = sub.add_parser("key", help="save an API key on this computer (read from stdin or a hidden prompt)")
+    p.add_argument("--provider", choices=tuple(PROVIDERS), help="anthropic (Claude) or openai (ChatGPT)")
+    p.add_argument("--name", default="personal", help="what to call this key (several can be saved)")
+    p.add_argument("--list", action="store_true", help="only list the saved keys' names, never the keys")
+    p.add_argument("--test", action="store_true",
+                   help="only check that the key in use works, by listing its models (free)")
+
+    p = sub.add_parser("model", help="the provider and model every extraction uses")
+    p.add_argument("--provider", choices=tuple(PROVIDERS))
+    p.add_argument("--model", help="a model id, as --list prints them")
+    p.add_argument("--list", action="store_true", help="the models the key in use can reach (free call)")
+
+    sub.add_parser("check", help="is everything set up: key, model, worlds, chat apps (no model call)")
+
     sub.add_parser("worlds", help="list registered worlds")
 
     p = sub.add_parser("create", help="register a world: its notes folder and the folder its data goes in")
@@ -137,7 +155,7 @@ def _world_name(args) -> str:
     raise ValueError("name a world with --world: " + (", ".join(sorted(registered)) or "none registered"))
 
 
-def _settings(args):
+def _settings(args=None):
     config = getattr(args, "config", None) or default_config_path()
     # The world's own folders replace these; load_settings needs something there.
     return load_settings(config, vault_path=Path("."), output_path=Path("."))
@@ -279,6 +297,106 @@ def connection_status(client: str = "claude", config_path: Path | None = None) -
     if not status["world_present"]:
         return "missing"
     return "ok" if status["up_to_date"] else "outdated"
+
+
+def _read_secret(prompt: str) -> str:
+    """A key from piped stdin, or typed without echo. Never from argv: an
+    argument lands in shell history and process listings."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    import getpass
+    return getpass.getpass(prompt).strip()
+
+
+def cmd_key(args) -> int:
+    provider = args.provider or _settings().provider
+    if args.list:
+        names = api_keys.key_names(provider)
+        source = api_keys.key_source(provider)
+        print(f"{PROVIDERS[provider]} keys: {', '.join(names) or 'none saved'}"
+              + (f"; in use: {source}" if source else ""))
+        return 0
+    if args.test:
+        key = api_keys.key_for(provider)
+        if not key:
+            raise ValueError(f"no {PROVIDERS[provider]} key; save one with `key --provider {provider}`")
+        models = list_models(provider, key)
+        print(f"the {PROVIDERS[provider]} key works: it reaches {len(models)} models")
+        return 0
+    if not args.provider:
+        raise ValueError("name the provider: --provider anthropic (Claude) or --provider openai (ChatGPT)")
+    key = _read_secret(f"Paste the {PROVIDERS[provider]} API key (it is not shown): ")
+    if not key:
+        raise ValueError("no key given")
+    api_keys.save_key(provider, args.name, key)
+    print(f"saved the {PROVIDERS[provider]} key as {args.name!r} in {api_keys.keys_path()} and made it the one in use")
+    return 0
+
+
+def cmd_model(args) -> int:
+    from extraction_pipeline.control import model_setup
+
+    settings = _settings()
+    provider = args.provider or settings.provider
+    if args.list:
+        key = api_keys.key_for(provider)
+        if not key:
+            raise ValueError(f"no {PROVIDERS[provider]} key; save one with `key --provider {provider}`")
+        print("\n".join(list_models(provider, key)))
+        return 0
+    if args.model:
+        model_setup.save_model_choice(ensure_local_config(), args.model, provider)
+        print(f"every extraction now uses {provider}/{args.model}. Notes already extracted with another model "
+              "are extracted again on the next update (paid).")
+        return 0
+    if args.provider:
+        raise ValueError("give --model too (see --list)")
+    print(f"{settings.provider}/{settings.model}")
+    return 0
+
+
+def setup_status() -> list[tuple[bool, str]]:
+    """(ok, line) for everything a working setup needs. File reads only:
+    no model call and no network."""
+    from extraction_pipeline.control import mcp_setup
+
+    settings = _settings()
+    rows = [(True, f"settings: {default_config_path()}")]
+    rows.append((bool(settings.model), f"model: {settings.provider}/{settings.model or '(none)'}"))
+    source = api_keys.key_source(settings.provider)
+    rows.append((source is not None, f"{PROVIDERS.get(settings.provider, settings.provider)} key: "
+                 + (f"{source} (test it with `key --test`)" if source else
+                    f"none — save one with `key --provider {settings.provider}`")))
+    registered = worlds.load_registry()
+    rows.append((bool(registered), f"worlds: {', '.join(sorted(registered)) or 'none — add one with `create`'}"))
+    for name in sorted(registered):
+        paths = worlds.entry_paths(registered[name])
+        if paths is None:
+            rows.append((Path(registered[name]).is_file(), f"  {name}: database only, {registered[name]}"))
+            continue
+        problems = [f"no notes folder {paths.vault}"] if not paths.vault.is_dir() else []
+        state = world_update.load_state(paths).get("status") or "never updated"
+        built = "built" if paths.db.is_file() else "not built yet (`update`)"
+        rows.append((not problems, f"  {name}: {'; '.join(problems) or built}, last update: {state}"))
+    connected = []
+    for client, label in mcp_setup.CLIENTS.items():
+        try:
+            state = connection_status(client)
+        except ValueError as e:
+            state = str(e)
+        connected.append(state == "ok")
+        hint = f" — run `connect --client {client}` again" if state == "outdated" else ""
+        rows.append((state in ("ok", "missing"), f"{label}: {state}{hint}"))
+    rows.append((any(connected), "a chat app is connected" if any(connected) else
+                 "no chat app connected — `connect --client claude` (or chatgpt)"))
+    return rows
+
+
+def cmd_check(args) -> int:
+    rows = setup_status()
+    for ok, line in rows:
+        print(f"[{'ok' if ok else '!!'}] {line}")
+    return 0 if all(ok for ok, _ in rows) else 1
 
 
 def cmd_worlds(args) -> int:
@@ -498,7 +616,7 @@ def cmd_fix(args) -> int:
 
 
 def run(args) -> int:
-    handlers = {"worlds": cmd_worlds, "create": cmd_create, "edit": cmd_edit, "notes": cmd_notes, "update": cmd_update, "types": cmd_types,
+    handlers = {"key": cmd_key, "model": cmd_model, "check": cmd_check, "worlds": cmd_worlds, "create": cmd_create, "edit": cmd_edit, "notes": cmd_notes, "update": cmd_update, "types": cmd_types,
                 "fix": cmd_fix, "connect": cmd_connect}
     try:
         return handlers[args.command](args)

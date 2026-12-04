@@ -370,6 +370,9 @@ it. The dashboard's "Update world" button runs `update` itself.
 
 | Command | Does |
 | --- | --- |
+| `key --provider anthropic\|openai [--name N]` | saves an API key, read from stdin or a hidden prompt (never from an argument); `--list` shows the saved keys' names, `--test` checks the key in use by listing its models (free) |
+| `model [--provider P --model M]` | shows or sets the model every extraction uses (saved in `config.local.yaml`); `--list` asks the provider which models the key reaches (free). Changing it re-extracts every note on the next update (paid) |
+| `check` | whether everything is set up: settings, model, key, worlds, chat apps; exit code 0 only when all is in place. No model call |
 | `worlds` | lists registered worlds, whether each is built, and how its last update ended |
 | `create NAME --notes DIR --out DIR [--source DIR=LAYER]` | registers a world (`--replace` to overwrite one) |
 | `edit NAME [--notes DIR] [--out DIR] [--no-move]` | points a world at other folders, keeping its extra sources. The results folder holds the extraction cache, so its contents move to the new `--out`; a new folder that already holds results is used as it is. `--no-move` leaves them behind (the next update pays to extract everything again) |
