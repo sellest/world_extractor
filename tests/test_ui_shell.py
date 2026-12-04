@@ -99,6 +99,7 @@ def test_overview_of_an_unbuilt_and_a_built_world(world, english):
     overview = manage.world_overview("Test")
     assert not overview["built"] and overview["notes"] == str(world.vault)
     assert screens.overview_lines(overview) == ["Not built yet"]
+    assert screens.world_chip(overview) == ("Not built yet", "grey-7") and screens.overview_stats(overview) == []
 
     world.db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(world.db)
@@ -108,12 +109,15 @@ def test_overview_of_an_unbuilt_and_a_built_world(world, english):
     overview = manage.world_overview("Test")
     assert (overview["entities"], overview["facts"], overview["corrections"]) == (1, 3, 0)
     assert screens.overview_lines(overview) == ["1 entities, 3 facts"]
+    assert screens.world_chip(overview) == ("Built", "positive")
+    assert screens.overview_stats(overview) == [("category", "1 entities, 3 facts")]
 
     conn = sqlite3.connect(world.db)
     conn.executescript("DROP TABLE facts")
     conn.close()
     overview = manage.world_overview("Test")
     assert overview["db_error"] and screens.overview_lines(overview) == [i18n.t("worlds.outdated")]
+    assert screens.world_chip(overview) == ("Outdated", "warning") and screens.overview_stats(overview) == []
 
 
 def test_create_world_refuses_a_bad_name_folder_or_duplicate(world, tmp_path):

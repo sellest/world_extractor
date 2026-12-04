@@ -30,6 +30,31 @@ def overview_lines(o: dict) -> list[str]:
     return lines
 
 
+def world_chip(o: dict) -> tuple[str, str]:
+    """A world card's status chip: its text and Quasar colour."""
+    if o["notes"] is None:
+        return t("worlds.chip_db_only"), "grey-7"
+    if o["last_status"] in ("failed", "stopped", "running"):
+        return t("worlds.chip_unfinished"), "warning"
+    if not o["built"]:
+        return t("worlds.not_built"), "grey-7"
+    if o.get("db_error"):
+        return t("worlds.chip_outdated"), "warning"
+    return t("worlds.chip_ready"), "positive"
+
+
+def overview_stats(o: dict) -> list[tuple[str, str]]:
+    """A world card's figures, each with its Material icon."""
+    stats = []
+    if o["notes"] is not None and o["built"] and not o.get("db_error"):
+        stats.append(("category", t("worlds.built", entities=o["entities"], facts=o["facts"])))
+    if o.get("last_completed"):
+        stats.append(("schedule", t("worlds.last_update", when=o["last_completed"].replace("T", " ")[:16])))
+    if o.get("orphaned"):
+        stats.append(("link_off", t("worlds.orphaned", count=len(o["orphaned"]))))
+    return stats
+
+
 def stage_name(stage: str) -> str:
     return t(f"step.{stage}") if stage else ""
 
