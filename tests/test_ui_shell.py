@@ -162,3 +162,11 @@ def test_estimate_text(english):
     text = screens.estimate_text({"notes": 4, "units": 9, "to_extract": 2, "characters": 3500,
                                   "prompt_characters": 3500, "model": "m"})
     assert text.startswith("2 of 9 parts of 4 notes need the model (about 2 000 input tokens, m)")
+
+
+def test_the_world_screen_runs_the_remembered_choice(tmp_path):
+    runner = WorldRun(tmp_path / "state")
+    screen = runner.command("Test", Path("config.yaml"), [], None, [])
+    assert "--layer" not in screen and "--only" not in screen
+    scoped = runner.command("Test", Path("config.yaml"), ["player"], "account", [])
+    assert scoped[scoped.index("--layer") + 1] == "account" and scoped[scoped.index("--only") + 1] == "player"

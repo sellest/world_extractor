@@ -508,11 +508,10 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             i18n.bind(ui.button(icon="folder", on_click=lambda: open_edit_dialog())
                                       .props("outline"), "edit.open")
                 with ui.card().classes("w-full"):
-                    ws_folders = i18n.bind(ui.select([], multiple=True), "world.folders", "label") \
-                        .classes("w-full").props("use-chips")
-                    i18n.bind(ui.label(), "world.folders_hint").classes("text-xs")
-                    ws_layer = i18n.bind(ui.select(layers.select_options(extractable_only=True), value=layers.CANON),
-                                         "world.layer", "label").classes("w-full")
+                    i18n.bind(ui.label(), "notes.title").classes("text-lg font-semibold")
+                    i18n.bind(ui.label(), "notes.hint").classes("text-xs")
+                    ws_tree = ui.column().classes("w-full gap-0 max-h-96 overflow-auto")
+                    ws_tree_summary = ui.label("").classes("text-sm font-medium")
                     with ui.row().classes("items-center"):
                         ws_estimate_button = i18n.bind(
                             ui.button(icon="calculate", on_click=lambda: do_world_estimate()).props("outline"),
@@ -1588,8 +1587,10 @@ async def do_world_update(from_screen: bool = False):
     if issue:
         (ws_ready_label if from_screen else world_ready_label).set_text(issue)
         return
-    folders = (ws_folders if from_screen else world_folder_select).value or []
-    layer = (ws_layer if from_screen else world_layer_select).value
+    # The World screen runs the world's remembered note choice; the developer
+    # panel runs one scoped extraction, as `update --only --layer` does.
+    folders = [] if from_screen else world_folder_select.value or []
+    layer = None if from_screen else world_layer_select.value
     _world_running, _world_stop_requested, _world_stage = True, False, 0
     _refresh_readiness()
     try:
@@ -2408,8 +2409,6 @@ def _refresh_world_controls(p, record: dict, issue: str | None) -> None:
     ws_update_button.enabled = issue is None and not _world_running
     ws_estimate_button.enabled = p is not None and not _world_running
     ws_ready_label.set_text("" if _world_running else issue or t("world.billed"))
-    for field in (ws_folders, ws_layer):
-        field.enabled = not _world_running
     ws_stop_button.set_visibility(_world_running)
     ws_stop_button.enabled = not _world_stop_requested
     ws_stop_button.set_text(t("world.stop") if _world_stage == 0 else t("world.stop_after_step"))
@@ -2435,8 +2434,7 @@ def render_world_screen() -> None:
         if overview.get("sources"):
             ui.label(t("world.sources", sources=", ".join(f"{path} ({layer})" for path, layer in overview["sources"]))) \
                 .classes("text-sm break-all")
-    folders = _vault_folders(Path(overview["notes"])) if overview["notes"] else {}
-    ws_folders.set_options(folders, value=[f for f in (ws_folders.value or []) if f in folders])
+    render_notes_tree()
     ws_estimate_label.set_text("")
     ws_corrections_label.set_text(t("world.corrections", count=overview.get("corrections", 0)))
     ws_orphaned.clear()
@@ -2451,13 +2449,89 @@ def render_world_screen() -> None:
     _refresh_readiness()
 
 
+# ---------------- The notes a world reads ----------------
+
+_tree_open: set[str] = set()
+
+
+def render_notes_tree() -> None:
+    """The notes folder as a tree with ticks, counts and each folder's layer.
+    Every change is saved with the world at once (manage.change_notes)."""
+    ws_tree.clear()
+    try:
+        tree = manage.change_notes(world_select.value, settings.exclude_dirs)
+    except (ValueError, OSError) as e:
+        with ws_tree:
+            ui.label(str(e)).classes("text-sm text-negative")
+        ws_tree_summary.set_text("")
+        return
+    with ws_tree:
+        if not tree["total"]:
+            ui.label(t("notes.empty")).classes("text-sm italic")
+        else:
+            ui.checkbox(t("notes.all"), value=_tick(tree), on_change=lambda e: do_tick("", bool(e.value))) \
+                .props("dense")
+            _tree_rows(tree, 0)
+    ws_tree_summary.set_text(t("notes.summary", selected=tree["selected"], total=tree["total"]))
+
+
+def _tick(node: dict) -> bool | None:
+    """Ticked, unticked, or None (shown half-ticked) when only some are."""
+    return None if 0 < node["selected"] < node["total"] else node["selected"] == node["total"]
+
+
+def _tree_rows(node: dict, depth: int) -> None:
+    for folder in node["folders"]:
+        path = folder["path"]
+        is_open = path in _tree_open
+        with ui.row().classes("w-full items-center gap-1 flex-nowrap").style(f"padding-left: {depth * 20}px"):
+            ui.button(icon="expand_more" if is_open else "chevron_right", on_click=lambda p=path: _toggle_open(p)) \
+                .props("flat dense round size=sm")
+            ui.checkbox(value=_tick(folder), on_change=lambda e, p=path: do_tick(p, bool(e.value))).props("dense")
+            ui.icon("folder", color="grey")
+            ui.label(folder["name"]).classes("grow")
+            ui.label(f"{folder['selected']} / {folder['total']}").classes("text-xs text-grey")
+            ui.toggle({layers.CANON: t("notes.canon"), layers.ACCOUNT: t("notes.account")},
+                      value=folder["layer"] if folder["layer"] in (layers.CANON, layers.ACCOUNT) else None,
+                      on_change=lambda e, p=path: do_folder_layer(p, e.value)).props("dense no-caps size=sm")
+        if is_open:
+            _tree_rows(folder, depth + 1)
+    for note in node["notes"]:
+        with ui.row().classes("w-full items-center flex-nowrap").style(f"padding-left: {depth * 20 + 32}px"):
+            ui.checkbox(note["name"], value=note["selected"],
+                        on_change=lambda e, p=note["path"]: do_tick(p, bool(e.value))).props("dense")
+
+
+def _toggle_open(path: str) -> None:
+    _tree_open.symmetric_difference_update({path})
+    render_notes_tree()
+
+
+def _change_notes(**changes) -> None:
+    try:
+        manage.change_notes(world_select.value, settings.exclude_dirs, **changes)
+    except (ValueError, OSError) as e:
+        ui.notify(str(e), type="negative", multi_line=True)
+    ws_estimate_label.set_text("")
+    render_notes_tree()
+
+
+def do_tick(path: str, selected: bool) -> None:
+    _change_notes(**{"include" if selected else "exclude": [path]})
+
+
+def do_folder_layer(path: str, layer: str | None) -> None:
+    if layer:
+        _change_notes(layers=[(path, layer)])
+
+
 async def do_world_estimate():
     p = _paths(notify=False)
     if p is None:
         return
     try:
         plan = await run.io_bound(world_update.estimate, world_select.value, settings,
-                                  folders=list(ws_folders.value or []), layer=ws_layer.value, schemas=_ui_schemas(p))
+                                  schemas=_ui_schemas(p))
     except (ValueError, OSError) as e:
         ws_estimate_label.set_text(str(e))
         return

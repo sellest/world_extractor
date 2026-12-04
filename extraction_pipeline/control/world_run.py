@@ -38,16 +38,20 @@ class WorldRun:
     def running(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def command(self, name: str, config: Path, folders: list[str], layer: str, schemas: list[str]) -> list[str]:
-        cmd = [sys.executable, "-m", "world_index.cli", "update", "--world", name, "--layer", layer,
+    def command(self, name: str, config: Path, folders: list[str], layer: str | None,
+                schemas: list[str]) -> list[str]:
+        """No folders and no layer: the world's remembered note choice."""
+        cmd = [sys.executable, "-m", "world_index.cli", "update", "--world", name,
                "--config", str(config), "--status-file", str(self.status_path), "--stop-file", str(self.stop_path)]
+        if layer:
+            cmd += ["--layer", layer]
         for folder in folders:
             cmd += ["--only", folder]
         for schema in schemas:
             cmd += ["--schema", schema]
         return cmd
 
-    def start(self, name: str, config: Path, folders: list[str], layer: str, schemas: list[str]) -> None:
+    def start(self, name: str, config: Path, folders: list[str], layer: str | None, schemas: list[str]) -> None:
         if self.running:
             raise RuntimeError("an update is already running")
         self.status_path.parent.mkdir(parents=True, exist_ok=True)

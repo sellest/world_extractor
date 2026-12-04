@@ -5,6 +5,7 @@ world, for agents and scripts. The dashboard calls the same functions.
     worlds                      list registered worlds
     create NAME --notes --out   register a world
     edit NAME [--notes] [--out] point a world at other folders (its results move along)
+    notes                       which notes the world reads; --include/--exclude PATH, --layer PATH=LAYER
     update                      extract → merge → group names → combine → build
     update --estimate           what update would extract, with no model call
     types                       the world's entity types
@@ -29,9 +30,9 @@ from extraction_pipeline.config import default_config_path, load_settings
 from extraction_pipeline.layers import CANON, EXTRACTABLE_LAYERS
 from extraction_pipeline.providers import ProviderConfigError
 
-from . import corrections, query, render, update as world_update, world_types, worlds
+from . import corrections, notes_selection, query, render, update as world_update, world_types, worlds
 
-COMMANDS = ("worlds", "create", "edit", "update", "types", "fix", "connect")
+COMMANDS = ("worlds", "create", "edit", "notes", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
 
 
@@ -56,11 +57,24 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
     p = sub.add_parser("connect", help="add the world server to Claude Desktop (or ChatGPT) — restart it after")
     p.add_argument("--client", choices=("claude", "chatgpt"), default="claude")
 
+    p = sub.add_parser("notes", parents=[common_sub],
+                       help="which notes the world reads, and what each folder's notes are (remembered)")
+    p.add_argument("--include", action="append", default=[], metavar="PATH",
+                   help="read this folder or note, with everything in it (repeatable)")
+    p.add_argument("--exclude", action="append", default=[], metavar="PATH",
+                   help="leave this folder or note out of the world (repeatable)")
+    p.add_argument("--layer", action="append", default=[], metavar="PATH=LAYER",
+                   help=f"what a folder's notes are: {', '.join(EXTRACTABLE_LAYERS)} (repeatable)")
+    p.add_argument("--files", action="store_true", help="list every note, not only folders")
+    p.add_argument("--config", type=Path, default=None, help="settings file; default: the dashboard's")
+
     p = sub.add_parser("update", parents=[common_sub],
                        help="extract new or changed notes and rebuild the world (calls paid models)")
     p.add_argument("--only", action="append", default=[], metavar="FOLDER",
-                   help="only notes in this vault folder (repeatable); default: every note")
-    p.add_argument("--layer", choices=EXTRACTABLE_LAYERS, default=CANON, help="what these notes are")
+                   help="only notes in this vault folder (repeatable); default: the notes chosen with `notes`")
+    p.add_argument("--layer", choices=EXTRACTABLE_LAYERS, default=None,
+                   help="what these notes are (default canon); with --only or --layer, the remembered note "
+                        "choice is not used and other notes stay as they are")
     p.add_argument("--schema", action="append", help="entity types to extract (repeatable); default: all")
     p.add_argument("--estimate", action="store_true", help="only report what would be extracted; no model calls")
     p.add_argument("--config", type=Path, default=None, help="settings file; default: the dashboard's")
@@ -329,6 +343,52 @@ def _field_arg(raw: str) -> dict:
     return {"label": label, "type": field_type or "text", "values": values.split(",") if values else []}
 
 
+def _clean(path: str) -> str:
+    return path.replace("\\", "/").strip("/")
+
+
+def change_notes(name: str, exclude_dirs, *, include=(), exclude=(), layers=()) -> dict:
+    """Ticks and unticks folders or notes and sets folders' layers, then saves
+    the world's choice. Returns the tree of the notes folder with counts
+    (notes_selection.tree). With no changes it only reads."""
+    paths, _ = world_update.world_paths(name)
+    data, notes = notes_selection.current(paths, exclude_dirs)
+    for path in include:
+        data = notes_selection.include(data, notes, _clean(path), True, exclude_dirs)
+    for path in exclude:
+        data = notes_selection.include(data, notes, _clean(path), False, exclude_dirs)
+    for path, layer in layers:
+        data = notes_selection.set_layer(data, notes, _clean(path), layer)
+    if include or exclude or layers:
+        notes_selection.save(paths, data)
+    return notes_selection.tree(data, notes, exclude_dirs)
+
+
+def cmd_notes(args) -> int:
+    layers = []
+    for raw in args.layer:
+        path, sep, layer = raw.rpartition("=")
+        if not sep:
+            raise ValueError(f"--layer takes PATH=LAYER, got {raw!r}")
+        layers.append((path, layer))
+    tree = change_notes(_world_name(args), _settings(args).exclude_dirs,
+                        include=args.include, exclude=args.exclude, layers=layers)
+
+    def show(node: dict, depth: int) -> None:
+        for folder in node["folders"]:
+            layer = "" if folder["layer"] == CANON else f"  [{folder['layer']}]"
+            print(f"{'  ' * depth}{folder['name']}/  {folder['selected']} of {folder['total']}{layer}")
+            show(folder, depth + 1)
+        if args.files:
+            for note in node["notes"]:
+                layer = "" if note["layer"] == CANON else f"  [{note['layer']}]"
+                print(f"{'  ' * depth}[{'x' if note['selected'] else ' '}] {note['name']}{layer}")
+
+    show(tree, 0)
+    print(f"{tree['selected']} of {tree['total']} notes selected")
+    return 0
+
+
 def cmd_types(args) -> int:
     name = _world_name(args)
     paths, _ = world_update.world_paths(name)
@@ -410,7 +470,7 @@ def cmd_fix(args) -> int:
 
 
 def run(args) -> int:
-    handlers = {"worlds": cmd_worlds, "create": cmd_create, "edit": cmd_edit, "update": cmd_update, "types": cmd_types,
+    handlers = {"worlds": cmd_worlds, "create": cmd_create, "edit": cmd_edit, "notes": cmd_notes, "update": cmd_update, "types": cmd_types,
                 "fix": cmd_fix, "connect": cmd_connect}
     try:
         return handlers[args.command](args)
