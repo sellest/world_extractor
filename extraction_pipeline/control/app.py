@@ -407,18 +407,8 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
         language_select = ui.select(
             i18n.LANGUAGES, value=i18n.current(), on_change=lambda e: i18n.set_language(e.value, UI_STATE),
         ).props("dense borderless")
-        with ui.button(icon="forum", on_click=lambda: open_connect_dialog()).props("flat round"):
-            i18n.bind(ui.tooltip(), "nav.connect")
         with ui.button(icon="settings", on_click=lambda: settings_dialog.open()).props("flat round"):
             i18n.bind(ui.tooltip(), "nav.settings")
-
-    with ui.dialog() as connect_dialog, ui.card().classes("w-full max-w-2xl"):
-        i18n.bind(ui.label(), "connect.title").classes("text-xl font-semibold")
-        i18n.bind(ui.label(), "connect.hint").classes("text-sm")
-        connect_rows = ui.column().classes("w-full gap-2")
-        i18n.bind(ui.label(), "connect.restart").classes("text-sm text-orange")
-        with ui.row().classes("w-full justify-end"):
-            i18n.bind(ui.button(on_click=lambda: connect_dialog.close()).props("flat"), "settings.close")
 
     with ui.dialog() as settings_dialog:
         with ui.card().classes("w-full max-w-3xl"):
@@ -470,8 +460,12 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     "note on its next run, since cached results are kept per model — try a dry "
                     "run on one small folder first."
                 ).classes("text-sm text-orange")
+            ui.separator()
+            connect_rows = ui.column().classes("w-full gap-1")
             with ui.row().classes("w-full justify-end"):
                 i18n.bind(ui.button(on_click=lambda: settings_dialog.close()).props("flat"), "settings.close")
+    # Read the apps' configs each time the dialog opens, from whichever button.
+    settings_dialog.on_value_change(lambda e: render_connect_rows() if e.value else None)
 
     with ui.dialog() as create_dialog, ui.card().classes("w-full max-w-2xl"):
         i18n.bind(ui.label(), "worlds.create").classes("text-xl font-semibold")
@@ -533,13 +527,6 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                     ws_status_label = ui.label("")
                     ws_progress = ui.linear_progress(value=0, show_value=False).classes("w-full")
                     ws_summary_label = ui.label("").classes("text-sm whitespace-pre-line")
-                with ui.card().classes("w-full"):
-                    ws_corrections_label = ui.label("")
-                    ws_orphaned = ui.column().classes("gap-0")
-                    with ui.row().classes("items-center"):
-                        ws_connect_label = ui.label("").classes("text-sm")
-                        i18n.bind(ui.button(icon="forum", on_click=lambda: open_connect_dialog()).props("outline"),
-                                  "connect.open")
 
         # ---------------- Types and Entities screen ----------------
         with ui.tab_panel("entities"):
@@ -2435,14 +2422,6 @@ def render_world_screen() -> None:
                 .classes("text-sm break-all")
     render_notes_tree()
     ws_estimate_label.set_text("")
-    ws_corrections_label.set_text(t("world.corrections", count=overview.get("corrections", 0)))
-    ws_orphaned.clear()
-    with ws_orphaned:
-        if overview.get("orphaned"):
-            ui.label(t("world.orphaned_title")).classes("text-sm font-semibold")
-            for row in overview["orphaned"]:
-                ui.label(f"#{row['id']} {row['summary']} — {row.get('problem') or ''}").classes("text-sm")
-    ws_connect_label.set_text(_connect_summary())
     _refresh_readiness()
 
 
@@ -2567,7 +2546,7 @@ async def do_edit_world():
 
 
 # ---------------- Connecting the chat apps ----------------
-# One world server serves every world, so this is not per world.
+# In Settings: one world server serves every world.
 
 
 def _connect_state(client: str) -> tuple[str, str]:
@@ -2579,29 +2558,14 @@ def _connect_state(client: str) -> tuple[str, str]:
     return state, t(f"connect.{state}")
 
 
-def _connect_summary() -> str:
-    """The World screen's line: which apps can ask this world questions."""
-    ready = [label for client, label in mcps.CLIENTS.items() if _connect_state(client)[0] == "ok"]
-    return t("connect.summary", apps=", ".join(ready)) if ready else t("connect.none")
-
-
-def open_connect_dialog() -> None:
-    render_connect_rows()
-    connect_dialog.open()
-
-
 def render_connect_rows() -> None:
     connect_rows.clear()
     with connect_rows:
         for client, label in mcps.CLIENTS.items():
             state, text = _connect_state(client)
             with ui.row().classes("w-full items-center flex-nowrap gap-2"):
-                ui.icon({"ok": "check_circle", "outdated": "error", "missing": "radio_button_unchecked"}
-                        .get(state, "warning"),
-                        color={"ok": "positive", "outdated": "warning"}.get(state, "grey"))
-                with ui.column().classes("gap-0 grow"):
-                    ui.label(label).classes("font-medium")
-                    ui.label(text).classes("text-xs")
+                ui.label(label).classes("font-medium w-56")
+                ui.label(text).classes("text-sm grow")
                 button = ui.button(t("connect.again" if state == "ok" else
                                      "connect.update" if state == "outdated" else "connect.add"),
                                    on_click=lambda c=client: do_connect(c))
@@ -2618,7 +2582,6 @@ async def do_connect(client: str = "claude"):
         return
     ui.notify(t("connect.done", app=mcps.CLIENTS[client]), multi_line=True)
     render_connect_rows()
-    render_world_screen()
 
 
 # ---------------- Types and Entities ----------------
