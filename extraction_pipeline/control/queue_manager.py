@@ -1,9 +1,9 @@
 """
 Owns the run queue and the single active extraction subprocess. Only one
-job runs at a time (the pipeline is GPU-bound, concurrency=1) — this
-class just decides which one and when the next one starts.
+job runs at a time (inside it, `concurrency` sets how many notes are in
+flight) — this class just decides which one and when the next one starts.
 
-Deliberately not testable via real subprocesses/Ollama: `launch_fn` is
+Deliberately not testable via real subprocesses or a model API: `launch_fn` is
 injectable so tests can swap in a fake process without ever spawning
 python or hitting a model.
 """
@@ -106,7 +106,7 @@ class QueueManager:
         # This matters most right after startup, when something may
         # already be running outside the dashboard's knowledge (e.g. a
         # job launched by hand) — auto-starting here could run it
-        # concurrently against the same Ollama instance.
+        # concurrently against the same API key and output folder.
         self.paused: bool = True
         self.active: dict | None = None  # {"job": Job, "process": Popen, "started_at": str}
         self._load()
@@ -154,6 +154,19 @@ class QueueManager:
         return removed
 
     # ---- lifecycle ----
+
+    def start_exclusive_job(self, vault: str, out: str, only_globs: list[str],
+                            schemas: list[str], layer: str) -> Job:
+        """Run extraction for a complete world update, keeping the queue paused."""
+        if self.active is not None or self.queue:
+            raise RuntimeError("Finish or clear the extraction queue before updating a world.")
+        self.paused = True
+        job = self.add_job(vault, out, only_globs, schemas, layer=layer)
+        self.queue.remove(job)
+        self._save()
+        process = self._launch_fn(job, self.status_path)
+        self.active = {"job": job, "process": process, "started_at": _now()}
+        return job
 
     def try_start_next(self) -> None:
         if self.active is not None or self.paused or not self.queue:

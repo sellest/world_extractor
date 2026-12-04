@@ -31,7 +31,7 @@ COMMAND_FIELDS: dict[str, dict[str, list[str]]] = {
 
 # Short description + a worked example per command, for the Query tab's
 # collapsible hint — description text and examples drawn from
-# .claude/skills/world/SKILL.md, the canonical write-up of these same
+# world_index/CLI_README.md, the canonical write-up of these same
 # eight commands.
 COMMAND_HELP: dict[str, dict[str, str]] = {
     "who": {

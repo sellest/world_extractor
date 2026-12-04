@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from extraction_pipeline.layers import EXTRACTABLE_LAYERS
+from extraction_pipeline.cache import _replace_with_retry
 
 from .db import create_schema
 
@@ -570,7 +571,7 @@ def main() -> None:
         # only once the new database is known-good, so a failed build never
         # costs you the working one
         backup = backup_existing(args.out)
-        os.replace(tmp_name, args.out)
+        _replace_with_retry(tmp_name, args.out)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise

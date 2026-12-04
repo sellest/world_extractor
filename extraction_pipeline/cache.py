@@ -23,7 +23,8 @@ def _json_default(obj):
 
 
 def compute_cache_key(note_sha256: str, schema_name: str, prompt_version: str, model: str,
-                      chunk_index: int, chunk_budget_chars: int | None = None) -> str:
+                      chunk_index: int, chunk_budget_chars: int | None = None,
+                      layer: str | None = None) -> str:
     """Everything that decides what a unit's answer should be.
 
     chunk_budget_chars is in here because chunk_index alone is not a
@@ -31,8 +32,11 @@ def compute_cache_key(note_sha256: str, schema_name: str, prompt_version: str, m
     reusing the stored answer would mix facts from two different splits of
     the same note. Output written before the field existed keys as None and
     therefore never matches a real budget — it re-extracts, which is right,
-    because there is no way to tell what it was cut at."""
-    return f"{note_sha256}:{schema_name}:{prompt_version}:{model}:{chunk_index}:{chunk_budget_chars}"
+    because there is no way to tell what it was cut at. The source layer
+    also belongs in the key: identical text extracted as account must not
+    reuse a canon envelope."""
+    key = f"{note_sha256}:{schema_name}:{prompt_version}:{model}:{chunk_index}:{chunk_budget_chars}"
+    return f"{key}:{layer}" if layer is not None else key
 
 
 def output_path_for(output_root: Path, schema_name: str, note_path: str, chunk_index: int) -> Path:
@@ -50,7 +54,7 @@ def existing_cache_key(path: Path) -> str | None:
     try:
         return compute_cache_key(
             data["note_sha256"], data["schema"], data["prompt_version"], data["model"],
-            data["chunk_index"], data.get("chunk_budget_chars"),
+            data["chunk_index"], data.get("chunk_budget_chars"), data.get("layer"),
         )
     except KeyError:
         return None

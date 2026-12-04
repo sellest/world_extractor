@@ -1,10 +1,8 @@
 """
-Alias Review — Path 1: no name_groups.json yet (first run, or a
-deliberate fresh start). See group_names.py for the automated path this
-mirrors: a whole-vault name list is too consequential to auto-group with
-the local model, so this stays a human-curated hand-off to a frontier
-model (see WORLD_INDEX design discussion). This module doesn't do any
-grouping itself — it smooths the hand-off: collect the names, build a
+Manual Alias Review — for users without an API key, or a deliberate
+fresh start. The dashboard uses group_names.py to group automatically
+with Sol or Opus when an API key is available. This module smooths the
+manual hand-off: collect the names, build a
 self-contained prompt to paste into a frontier model chat, accept the
 pasted-back JSON, run the same completeness check group_names.py uses,
 and save.
@@ -28,7 +26,7 @@ from .schemas.name_groups import NameGroupingResult
 def build_handoff(root: Path, prompts_dir: Path) -> dict:
     """Everything needed to hand this off to a frontier model: the sorted
     name list and a self-contained prompt (with the JSON schema spelled
-    out in the text, since there's no Ollama-style format constraint to
+    out in the text, since there's no structured-output constraint to
     lean on in a chat UI)."""
     names = sorted(collect_names(root))
     prompt_version, prompt_body = load_prompt(prompts_dir / "name_grouping.md")

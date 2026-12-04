@@ -138,18 +138,11 @@ def combine_all(
         if on_progress:
             on_progress(index, len(ALL_SCHEMAS) + 1, schema_name)
         schema_dir = merged_root / schema_name
-        if not schema_dir.is_dir():
-            continue
-
         if schema_name in NAMED_SCHEMAS:
             entities = _collect_entities(schema_dir, require_name=True)
-            if not entities:
-                continue
             combined = combine_entities(entities, groups, name_to_group)
         else:
             combined = _collect_entities(schema_dir, require_name=False)
-            if not combined:
-                continue
 
         out_path = out_root / f"{schema_name}.json"
         atomic_write_json(out_path, {"schema": schema_name, "entity_count": len(combined), "entities": combined})
@@ -158,10 +151,9 @@ def combine_all(
     if on_progress:
         on_progress(len(ALL_SCHEMAS), len(ALL_SCHEMAS) + 1, "note layers")
     layers = note_layers(merged_root)
-    if layers:
-        layers_path = out_root / "note_layers.json"
-        atomic_write_json(layers_path, layers)
-        written.append(layers_path)
+    layers_path = out_root / "note_layers.json"
+    atomic_write_json(layers_path, layers)
+    written.append(layers_path)
 
     if on_progress:
         on_progress(len(ALL_SCHEMAS) + 1, len(ALL_SCHEMAS) + 1, "complete")

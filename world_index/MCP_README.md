@@ -5,7 +5,7 @@ Exposes the eight world queries (`who`, `facts`, `search`, `related`,
 tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
 without already knowing a name), `list_worlds`/`select_world`, and two
 published-lore lookups (`lore_search`, `lore_page`) as MCP tools so the
-**Claude desktop app** — plain chat, no terminal — can answer world
+**Claude Desktop or ChatGPT desktop** — plain chat, no terminal — can answer world
 questions.
 
 Every tool returns the same Markdown the CLI prints (it shares
@@ -13,17 +13,76 @@ Every tool returns the same Markdown the CLI prints (it shares
 is capped at ~1500 tokens, a truncated result ends `… showing X of Y, use
 --limit for more`, and an empty result is `no matches`.
 
-The Claude Code `world` skill (`.claude/skills/world/`) is the equivalent
-for Claude Code. Use that in the terminal / IDE; use this in the desktop app.
+## Shared assistant instructions
+
+[instructions.md](instructions.md) contains the shared rules for evidence,
+citations, layers, world selection, source context, and published lore. The
+server sends this file as its MCP instructions when a client connects. These
+rules belong to World Index and do not depend on a client's local skill folder.
+Restart your client's World Index MCP server after changing the instructions.
+
+The [CLI guide](CLI_README.md) documents the equivalent terminal queries.
+Claude Code can use the small [world skill adapter](claude_code/SKILL.md) to
+discover those queries and load the same shared instructions. Install it locally
+from the repository root:
+
+```powershell
+New-Item -ItemType Directory -Force .claude/skills/world
+Copy-Item world_index/claude_code/SKILL.md .claude/skills/world/SKILL.md
+```
+
+On macOS or Linux:
+
+```bash
+mkdir -p .claude/skills/world
+cp world_index/claude_code/SKILL.md .claude/skills/world/SKILL.md
+```
+
+`.claude/` is ignored by Git. The adapter template, shared instructions, and CLI
+guide stay tracked under `world_index/`. MCP clients do not need the local adapter.
 
 ## Prerequisites
 
-```
-pip install "mcp>=1.2,<2"          # already in requirements.txt
-python -m world_index.build ...  # world.db must exist
+Start the dashboard once (`uv run main.py`), so uv creates the project's
+`.venv`, and build a world: `world.db` must exist.
+
+## Register through the dashboard
+
+Open **System → MCP Setup**, choose **Claude Desktop** or **ChatGPT desktop /
+Codex**, then press **Install / update** and restart the selected client.
+The installer uses the running Python environment, preserves other servers
+and settings, and backs up an existing config as `<config filename>.bak`.
+The server reads the saved world registry, so the dashboard installation
+does not need a fixed `WORLD_DB` path.
+
+## Register manually with ChatGPT desktop / Codex
+
+The ChatGPT desktop app, Codex CLI and IDE extension share MCP settings in
+`~/.codex/config.toml`. If `CODEX_HOME` is set, use its `config.toml` instead.
+Add a stdio server using your project's absolute paths:
+
+```toml
+[mcp_servers.world]
+command = "/absolute/path/to/qwen/.venv/bin/python"
+args = ["-m", "world_index.mcp_server"]
+cwd = "/absolute/path/to/qwen"
+
+[mcp_servers.world.env]
+PYTHONPATH = "/absolute/path/to/qwen"
 ```
 
-## Register it with the Claude desktop app
+On Windows, use the environment's `.venv/Scripts/python.exe` and Windows
+paths (forward slashes work in TOML strings). Restart the client after
+saving. You can also add the server in **Settings → MCP servers**. See the
+[official MCP documentation](https://learn.chatgpt.com/docs/extend/mcp).
+
+This config connects a desktop client. ChatGPT on the web does not read
+local config files; it needs a plugin connection through a public endpoint
+or [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+The existing stdio server can be used through that tunnel, but the dashboard
+does not create or manage tunnels.
+
+## Register manually with the Claude desktop app
 
 Edit the app's config file:
 
@@ -36,12 +95,11 @@ Add a `world` server (merge into `mcpServers` if the key already exists):
 {
   "mcpServers": {
     "world": {
-      "command": "d:\\Python\\Projects\\qwen\\.venv\\Scripts\\python.exe",
+      "command": "C:/path/to/world-index/.venv/Scripts/python.exe",
       "args": ["-m", "world_index.mcp_server"],
-      "cwd": "d:\\Python\\Projects\\qwen",
+      "cwd": "C:/path/to/world-index",
       "env": {
-        "PYTHONPATH": "d:\\Python\\Projects\\qwen",
-        "WORLD_DB": "D:\\DnD\\Campaigns\\Tyranny of Dragons\\Knowledge Base\\Context\\world.db"
+        "PYTHONPATH": "C:/path/to/world-index"
       }
     }
   }
@@ -61,7 +119,13 @@ Add a `world` server (merge into `mcpServers` if the key already exists):
   only when nothing is registered. There is no built-in database path: one
   machine's world location means nothing on another's.
 
-Restart the desktop app. The eleven tools appear under the 🔌 / tools menu.
+Replace the example paths with your checkout's paths and restart the desktop app.
+The world tools appear in the client's tools menu.
+
+The server keeps read-only in-memory database snapshots, leaving the source
+database file free for updates on Windows. A changed database or registry path
+is picked up on the next query. Restart existing MCP processes once after
+upgrading from the earlier version that held database files open.
 
 ## Multiple worlds
 

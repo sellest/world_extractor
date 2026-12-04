@@ -24,7 +24,7 @@ import os
 import tempfile
 from pathlib import Path
 
-ENV_VARS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gigachat": "GIGACHAT_CREDENTIALS"}
+ENV_VARS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 DEFAULT_KEYS_PATH = Path.home() / ".world_index" / "api_keys.json"
 
 # What a key saved before names existed is called.

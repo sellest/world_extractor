@@ -1,48 +1,14 @@
----
-name: world
-description: >-
-  Answer questions about the Tyranny of Dragons world — who a character is,
-  what happened in an event, what's known about a location, which threads are
-  open — by querying the world_index CLI. Use whenever the user asks what the
-  world / the notes / the journals say about someone or something.
----
+# World Index CLI guide
 
-# world
-
-A SQLite index built from the world's Obsidian vault (both its canon notes
-and its account notes), queried through a small CLI. Every answer it gives is a
-verbatim quote from a note plus a `[[note path]]` citation and a layer.
-Facts share the note citation in a group heading; a uniform layer is stated
-once in the response header, while mixed layers remain tagged per quote.
-
-(For the Claude **desktop app** — no terminal — the same queries are
-available as MCP tools; see `world_index/MCP_README.md`. This skill is the
-Claude Code path.)
-
-## Standing rule
-
-**Query the CLI for world facts. Never read the JSON, the `.db` file, or the
-vault notes directly to answer a lore question.** The CLI is the only interface
-that resolves aliases correctly, tags every fact with the layer it came from,
-and cites its sources. Reading the raw data instead will mix layers, miss
-aliases, and produce uncited claims.
-
-That includes note text: when a quote needs its surroundings, `note-context`
-and `read-note` are how a note gets read. They resolve the path against the
-vault the index was built from, and say so when it no longer exists — opening
-the file yourself silently reads whatever is there now.
-
-Two more rules that follow from how the data is shaped:
-
-- **Quote, don't paraphrase loosely.** The fact *is* the quote. State what the
-  quote says; don't infer beyond it.
-- **Geography and affiliation come only from the query output** — an
-  `observations` `parent_location` row or a fact quote. Never infer where
-  something is from a character's known affiliations.
+Read [the shared query instructions](instructions.md) for the rules on evidence,
+citations, layers, and interpretation. This guide provides CLI usage and worked
+examples. Example names, counts, and corpus statistics describe a sample campaign;
+they are not assumptions about other registered worlds. MCP clients receive the
+shared instructions from the server and use its tool schemas for parameters.
 
 ## Running it
 
-From the repo root, with the venv active:
+From the repo root, with the venv active (or prefix the command with `uv run`):
 
 ```
 python -m world_index.cli <subcommand> [NAME|TEXT] [flags]
@@ -59,8 +25,8 @@ registered it's used automatically, with several pass `--world NAME`
 | -------------- | ------------------------------- |
 | `canon`        | GM notes — what is true         |
 | `account`      | Player journal — what the players recorded or believe |
-| `plan`         | (none in this corpus)           |
-| `reference`    | (none in this corpus)           |
+| `plan`         | planned developments           |
+| `reference`    | published setting material           |
 
 One entity, both layers: a character described in the GM notes *and* in a
 player journal is a single entity whose facts carry different layers. So
@@ -72,7 +38,7 @@ or believes it, not that it happened. When the two layers disagree, say so —
 "the notes say X; the players' journal claims Y" — rather than merging them
 into one answer.
 
-**Kinds:** `character`, `location`, `event`, `thread`.
+**Kinds:** `character`, `location`, `item`, `faction`, `event`, `thread`.
 
 **Paging** — a page can end well short of `--limit` because of the token cap;
 the footer says where it stopped and which `--offset` continues from there.
@@ -385,7 +351,7 @@ $ python -m world_index.cli unexecuted
 no matches
 ```
 
-Always empty in this corpus (no `plan`-layer data). Flags: `--entity NAME`
+Returns no matches when no unmatched plan-layer facts exist. Flags: `--entity NAME`
 (or `--entity-id N` instead).
 
 ## Global flags

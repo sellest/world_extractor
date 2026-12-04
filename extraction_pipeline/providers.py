@@ -1,12 +1,11 @@
 """
-Frontier-model clients, behind the same interface as the local Ollama one
-(OllamaClient in ollama_client.py): `generate()` takes a prompt and a JSON
-schema and returns the model's raw JSON text. Everything above that -
-structure validation, retries, quarantine - is shared, so the pipeline
-doesn't know or care which provider answered.
+Model clients behind one interface (ModelClient): `generate()` takes a
+prompt and a JSON schema and returns the model's raw JSON text. Everything
+above that - structure validation, retries, quarantine - is shared, so the
+pipeline doesn't know or care which provider answered.
 
-Two differences from Ollama the rest of the pipeline does have to know
-about, expressed as exceptions:
+Two outcomes the rest of the pipeline does have to know about, expressed as
+exceptions:
 
 - CallRejected: the call completed but its output is unusable and asking
   again won't change that - a safety refusal, or a response cut off at the
@@ -18,14 +17,13 @@ about, expressed as exceptions:
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
+from typing import Protocol
 
 from . import api_keys
 
-# Output ceiling for API calls. Thinking counts against it on Claude, so the
-# Ollama-sized num_predict (8192) would truncate real extractions; a larger
-# num_predict from the caller (group_names asks for 24000) still wins.
+# Output ceiling for one extraction call. Thinking counts against it on
+# Claude, so it is sized well above what a chunk's JSON needs; group_names
+# asks for more because it echoes back every name in the world.
 API_MAX_TOKENS = 16000
 
 # Claude models that get server-side refusal fallback: on a safety decline
@@ -35,14 +33,13 @@ API_MAX_TOKENS = 16000
 REFUSAL_FALLBACK_MODELS = {"claude-opus-5", "claude-fable-5-1"}
 REFUSAL_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
-PROVIDERS = {"ollama": "Local (Ollama)", "anthropic": "Claude", "openai": "ChatGPT", "gigachat": "GigaChat"}
+PROVIDERS = {"anthropic": "Claude", "openai": "ChatGPT"}
 
-# GigaChat's servers present certificates issued by Russia's Ministry of
-# Digital Development, which no standard trust store includes. The public
-# root + sub CA (from gosuslugi.ru/crt) ship with the tool and are trusted
-# for GigaChat requests only, never system-wide.
-GIGACHAT_CA_BUNDLE = Path(__file__).parent / "certs" / "russian_trusted_ca.pem"
 
+class ModelClient(Protocol):
+    def generate(self, model: str, prompt: str, format_schema: dict, max_tokens: int) -> str:
+        """Return the model's raw text response (expected to be JSON)."""
+        ...
 
 class CallRejected(Exception):
     """Completed, but the output can't be used and a retry won't help."""
@@ -59,10 +56,6 @@ class ProviderUnavailable(ProviderConfigError):
     doesn't clear, it ends the run with a message rather than quarantining
     a thousand units against an outage. Subclasses ProviderConfigError so
     the CLI's existing handler reports it as one line, not a traceback."""
-
-
-def _max_tokens(options: dict) -> int:
-    return max(options.get("num_predict") or 0, API_MAX_TOKENS)
 
 
 # Words the providers use when the account is out of money rather than
@@ -94,12 +87,12 @@ class AnthropicClient:
             sdk_client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
         self._client = sdk_client
 
-    def generate(self, model: str, prompt: str, format_schema: dict, options: dict, keep_alive: str) -> str:
+    def generate(self, model: str, prompt: str, format_schema: dict, max_tokens: int) -> str:
         import anthropic
 
         request = {
             "model": model,
-            "max_tokens": _max_tokens(options),
+            "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
             # Structured outputs constrain the response to the schema. No
             # temperature or seed: current Claude models reject sampling
@@ -140,14 +133,14 @@ class OpenAIClient:
             sdk_client = openai.OpenAI(api_key=api_key, timeout=timeout)
         self._client = sdk_client
 
-    def generate(self, model: str, prompt: str, format_schema: dict, options: dict, keep_alive: str) -> str:
+    def generate(self, model: str, prompt: str, format_schema: dict, max_tokens: int) -> str:
         import openai
 
         try:
             response = self._client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
-                max_completion_tokens=_max_tokens(options),
+                max_completion_tokens=max_tokens,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {
@@ -173,70 +166,17 @@ class OpenAIClient:
         if getattr(choice.message, "refusal", None):
             raise CallRejected(f"OpenAI declined this content: {choice.message.refusal}")
         if choice.finish_reason == "length":
-            raise CallRejected(f"response cut off at {_max_tokens(options)} tokens")
+            raise CallRejected(f"response cut off at {max_tokens} tokens")
         if not choice.message.content:
             raise CallRejected("OpenAI returned no text")
         return choice.message.content
 
 
-def _gigachat_sdk(credentials: str, timeout: float | None = None):
-    import gigachat
-    # A CA file the user set through the SDK's own environment variable wins
-    # over the bundled one; so does GIGACHAT_SCOPE (business accounts), which
-    # the SDK reads itself.
-    ca = None if os.environ.get("GIGACHAT_CA_BUNDLE_FILE") else str(GIGACHAT_CA_BUNDLE)
-    return gigachat.GigaChat(credentials=credentials, ca_bundle_file=ca, timeout=timeout)
-
-
-class GigaChatClient:
-    def __init__(self, api_key: str, timeout: float = 900.0, sdk_client=None):
-        self._client = sdk_client if sdk_client is not None else _gigachat_sdk(api_key, timeout)
-
-    def generate(self, model: str, prompt: str, format_schema: dict, options: dict, keep_alive: str) -> str:
-        from gigachat import exceptions as gx
-
-        try:
-            response = self._client.chat({
-                "model": model,
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": _max_tokens(options),
-                # GigaChat's structured output is marked beta; non-strict for
-                # the same optional-fields reason as OpenAI, and retry.py
-                # validates whatever comes back.
-                "response_format": {"type": "json_schema", "schema": format_schema, "strict": False},
-            })
-        except (gx.AuthenticationError, gx.ForbiddenError) as e:
-            raise ProviderConfigError(f"GigaChat rejected the authorization key: {e}") from e
-        except gx.NotFoundError as e:
-            raise ProviderConfigError(f"GigaChat has no model {model!r} for this key: {e}") from e
-        except gx.ResponseError as e:
-            if e.status_code == 402:
-                raise ProviderConfigError("GigaChat: the account is out of tokens") from e
-            # A malformed key fails at the OAuth server with a 400, not a 401.
-            if "/oauth" in str(e.url):
-                raise ProviderConfigError(f"GigaChat couldn't sign in with this authorization key: {e}") from e
-            raise
-
-        choice = response.choices[0]
-        # "blacklist": GigaChat's content filter replaced the answer.
-        if choice.finish_reason == "blacklist":
-            raise CallRejected("GigaChat declined this content")
-        if choice.finish_reason == "length":
-            raise CallRejected(f"response cut off at {_max_tokens(options)} tokens")
-        if not choice.message.content:
-            raise CallRejected("GigaChat returned no text")
-        return choice.message.content
-
-
-_API_CLIENTS = {"anthropic": AnthropicClient, "openai": OpenAIClient, "gigachat": GigaChatClient}
+_API_CLIENTS = {"anthropic": AnthropicClient, "openai": OpenAIClient}
 
 
 def make_client(settings, timeout: float = 900.0):
     """The client for whichever provider the settings name."""
-    if settings.provider == "ollama":
-        from .ollama_client import RealOllamaClient
-        return RealOllamaClient(settings.ollama_base_url, timeout=timeout)
-
     if settings.provider not in _API_CLIENTS:
         raise ProviderConfigError(
             f"unknown provider {settings.provider!r}; use one of {sorted(PROVIDERS)}"
@@ -269,9 +209,24 @@ def list_models(provider: str, api_key: str) -> list[str]:
             import openai
             ids = [m.id for m in openai.OpenAI(api_key=api_key).models.list()]
             return sorted(i for i in ids if not any(tag in i for tag in _OPENAI_NON_CHAT))
-        if provider == "gigachat":
-            ids = [m.id_ for m in _gigachat_sdk(api_key).get_models().data]
-            return sorted(i for i in ids if "embedding" not in i.lower())
     except Exception as e:  # shown to the user as text; the type doesn't help them
         raise ProviderConfigError(f"couldn't list models: {e}") from e
     raise ProviderConfigError(f"no model list for provider {provider!r}")
+
+
+class FakeClient:
+    """Test double. `responses` is consumed in order; a callable entry is
+    invoked with (model, prompt, format_schema, max_tokens) instead of being
+    returned verbatim, so a test can vary behaviour per call (e.g. fail
+    twice then succeed)."""
+
+    def __init__(self, responses: list):
+        self._responses = list(responses)
+        self.calls: list[dict] = []
+
+    def generate(self, model: str, prompt: str, format_schema: dict, max_tokens: int) -> str:
+        self.calls.append({"model": model, "prompt": prompt, "format_schema": format_schema, "max_tokens": max_tokens})
+        if not self._responses:
+            raise AssertionError("FakeClient ran out of canned responses")
+        item = self._responses.pop(0)
+        return item(model, prompt, format_schema, max_tokens) if callable(item) else item

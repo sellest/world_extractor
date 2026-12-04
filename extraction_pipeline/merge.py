@@ -29,7 +29,8 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .cache import atomic_write_json
+from .cache import atomic_write_json, existing_cache_key
+from .manifest import current_chunk_paths, load_manifest
 from .schemas import ALL_SCHEMAS
 
 CHUNK_FILE_RE = re.compile(r"^(?P<stem>.+)\.chunk-(?P<index>\d+)\.json$")
@@ -198,20 +199,43 @@ def merge_all(
     schemas = schemas or ALL_SCHEMAS
     written = []
     groups = []
+    manifest = load_manifest(output_root)
     for schema_name in schemas:
         schema_dir = output_root / schema_name
         if not schema_dir.is_dir():
             continue
-        for stem, paths in sorted(_discover_chunk_groups(schema_dir).items()):
+        current = (current_chunk_paths(output_root, schema_name, manifest) if manifest is not None
+                   else _discover_chunk_groups(schema_dir))
+        for stem, paths in sorted(current.items()):
             groups.append((schema_name, stem, paths))
     for index, (schema_name, stem, paths) in enumerate(groups):
         if on_progress:
             on_progress(index, len(groups), f"{schema_name}/{stem}")
         envelopes = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
         merged = merge_group(envelopes)
+        if manifest is not None:
+            merged["source_cache_keys"] = {str(e["chunk_index"]): existing_cache_key(path)
+                                           for e, path in zip(envelopes, paths)}
         out_path = output_root / "merged" / schema_name / f"{stem}.json"
         atomic_write_json(out_path, merged)
         written.append(out_path)
+    # These are generated merge files, not source notes or reusable raw cache.
+    # Retiring them prevents downstream name grouping and combining from seeing
+    # notes that disappeared, moved, or no longer have valid extraction units.
+    if manifest is not None:
+        keep = set(written)
+        for schema_name in ALL_SCHEMAS:
+            for path in (output_root / "merged" / schema_name).rglob("*.json"):
+                if schema_name in schemas:
+                    stale = path not in keep
+                else:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    entry = manifest["schemas"].get(schema_name, {}).get(data.get("note_path"))
+                    stale = (entry is None or data.get("note_sha256") != entry["sha256"]
+                             or any(entry["chunks"].get(index) != key
+                                    for index, key in data.get("source_cache_keys", {}).items()))
+                if stale:
+                    path.unlink()
     if on_progress:
         on_progress(len(groups), len(groups), "complete")
     return written

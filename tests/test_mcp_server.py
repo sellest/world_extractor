@@ -3,6 +3,8 @@ installed — the server is not part of the core deliverable."""
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,33 @@ pytest.importorskip("mcp")
 from world_index import mcp_server as s  # noqa: E402
 from world_index import render  # noqa: E402
 from world_index.build import build  # noqa: E402
+
+
+def test_mcp_initialization_supplies_shared_instructions():
+    import anyio
+    from mcp import ClientSession
+
+    expected = Path(s.__file__).with_name("instructions.md").read_text(encoding="utf-8")
+
+    async def connect():
+        client_write, server_read = anyio.create_memory_object_stream(10)
+        server_write, client_read = anyio.create_memory_object_stream(10)
+
+        async def serve():
+            await s.mcp._mcp_server.run(server_read, server_write,
+                                       s.mcp._mcp_server.create_initialization_options())
+
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(serve)
+                async with ClientSession(client_read, client_write) as client:
+                    initialized = await client.initialize()
+                    assert initialized.instructions == expected
+                    listed = await client.list_tools()
+                    assert {tool.name for tool in listed.tools} == set(TOOLS)
+                tasks.cancel_scope.cancel()
+
+    anyio.run(connect)
 
 TOOLS = [
     "list_worlds", "select_world", "list_entities",
@@ -50,7 +79,11 @@ def isolated_registry(tmp_path, monkeypatch):
     ~/.world_index/worlds.json, and a clean connection cache."""
     monkeypatch.setenv("WORLD_REGISTRY", str(tmp_path / "worlds.json"))
     monkeypatch.setattr(s, "_conns", {})
+    monkeypatch.setattr(s, "_generations", {})
     monkeypatch.setattr(s, "_active_world", None)
+    yield
+    for conn in s._conns.values():
+        conn.close()
 
 
 @pytest.fixture
@@ -199,6 +232,45 @@ def test_connections_are_cached_per_world(tmp_path):
     conn1 = s._conns["World A"]
     s.who("Alice")
     assert s._conns["World A"] is conn1
+
+
+def test_rebuild_works_while_mcp_is_connected_and_next_query_refreshes(db, tmp_path):
+    assert "Каладвен" in s.list_entities()
+    previous = s._conns["default"]
+    _build_db(tmp_path, "replacement", name="New character")
+    result = subprocess.run(
+        [sys.executable, "-m", "world_index.build", "--result",
+         str(tmp_path / "replacement" / "canon"), "--out", str(db)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    output = s.list_entities()
+    assert "New character" in output and "Каладвен" not in output
+    assert s._conns["default"] is not previous
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        previous.execute("SELECT 1")
+
+
+def test_mcp_snapshot_is_read_only(db):
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        s._connect().execute("DELETE FROM entities")
+
+
+def test_changing_a_worlds_database_path_refreshes_the_snapshot(tmp_path):
+    from world_index import worlds as registry
+    first = _build_db(tmp_path, "first", name="Alice")
+    second = _build_db(tmp_path, "second", name="Bob")
+    registry.save_registry({"W": str(first)})
+    assert "Alice" in s.list_entities()
+    registry.save_registry({"W": str(second)})
+    assert "Bob" in s.list_entities()
+
+
+def test_read_note_rejects_outside_vault_paths(tmp_path):
+    _world_with_a_vault(tmp_path, NOTE)
+    (tmp_path / "private.md").write_text("private content", encoding="utf-8")
+    output = s.read_note("../private.md")
+    assert "NOTE_OUTSIDE_VAULT" in output and "private content" not in output
 
 
 # --- note-reading tools ---------------------------------------------------

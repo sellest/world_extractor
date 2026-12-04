@@ -1,5 +1,5 @@
 """
-MCP server exposing the world index to the Claude desktop app.
+MCP server exposing the world index to Claude, ChatGPT, and other MCP clients.
 
 Each tool is a thin wrapper: resolve the query through world_index.query,
 format it through world_index.render — the same rendering the CLI uses, so
@@ -19,8 +19,9 @@ that call. With exactly one world registered (or none, falling back to
 WORLD_DB — the pre-multi-world behavior) select_world is optional:
 it's chosen automatically.
 
-Each world's database is opened read-only, once, and the connection
-reused. Staleness is checked at first connect and a warning goes to stderr
+Each world's database is copied into a read-only in-memory snapshot,
+refreshed when the source file changes. No file handle is held between queries,
+so rebuilding also works on Windows. Staleness goes to stderr
 (the app shows it as a server log); a stale answer is still returned.
 
 Setup: see world_index/MCP_README.md
@@ -48,8 +49,10 @@ from .cli import _check_staleness
 VALID_LAYERS = set(ALL_LAYERS)
 VALID_KINDS = {"character", "location", "item", "faction", "event", "thread"}
 
-mcp = FastMCP("world")
+INSTRUCTIONS_PATH = Path(__file__).with_name("instructions.md")
+mcp = FastMCP("world", instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"))
 _conns: dict[str, sqlite3.Connection] = {}
+_generations: dict[str, tuple] = {}
 _active_world: str | None = None
 
 
@@ -80,20 +83,36 @@ def _connect(name: str | None = None) -> sqlite3.Connection:
                 "no world selected — call select_world(name) first. "
                 f"Available: {', '.join(sorted(worlds))}"
             )
-    elif name not in worlds:
+    if name not in worlds:
         raise ValueError(f"unknown world {name!r}; available: {', '.join(sorted(worlds))}")
 
-    if name not in _conns:
-        path = worlds[name]
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"no world database at {path} for world {name!r} — run "
-                f"`python -m world_index.build` or fix the registry entry"
-            )
-        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        _check_staleness(conn)
+    path = worlds[name].resolve()
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"no world database at {path} for world {name!r} — run "
+            f"`python -m world_index.build` or fix the registry entry"
+        )
+    stat = path.stat()
+    generation = (path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if name not in _conns or _generations.get(name) != generation:
+        conn = sqlite3.connect(":memory:")
+        try:
+            source = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+            try:
+                source.backup(conn)
+            finally:
+                source.close()
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
+            _check_staleness(conn)
+        except BaseException:
+            conn.close()
+            raise
+        previous = _conns.get(name)
         _conns[name] = conn
+        _generations[name] = generation
+        if previous is not None:
+            previous.close()
 
     _active_world = name
     return _conns[name]

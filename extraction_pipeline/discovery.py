@@ -90,6 +90,8 @@ def discover(settings: Settings, only_glob: str | list[str] | None = None) -> li
     It's consulted only so a folder asked for by name outranks
     exclude_dirs; the run's own output folder stays excluded regardless."""
     vault = settings.vault_path.resolve()
+    if not vault.is_dir():
+        raise FileNotFoundError(f"Notes folder does not exist: {vault}")
     output_abs = settings.output_path.resolve()
     exclude_lower = {d.lower() for d in settings.exclude_dirs} - _named_by_globs(only_glob)
 
@@ -99,7 +101,8 @@ def discover(settings: Settings, only_glob: str | list[str] | None = None) -> li
     for path in sorted(vault.rglob("*.md")):
         rel = path.relative_to(vault)
         rel_parts = rel.parts
-        if _is_excluded(rel_parts, exclude_lower, output_abs, path.resolve()):
+        resolved = path.resolve()
+        if not resolved.is_relative_to(vault) or _is_excluded(rel_parts, exclude_lower, output_abs, resolved):
             continue
 
         note_path = rel.as_posix()

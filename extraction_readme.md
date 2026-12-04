@@ -1,224 +1,161 @@
-# Extraction Pipeline — Operating Guide
+# Extraction Pipeline ? Operating Guide
 
-How to turn an Obsidian vault of worldbuilding notes into structured JSON
-(characters, locations, events, threads, relationships). Covers what to
-run, in what order, what each step needs before it can run, and what it
-produces. See [assignments/EXTRACTION_PIPELINE_SPEC.md](assignments/EXTRACTION_PIPELINE_SPEC.md)
-for the underlying requirements (R1–R10) this implements.
+The dashboard is the default workflow. Run `python main.py`, choose a provider
+and model in **System > Setup**, create a world, and press **Build world**.
+Use **Update world** after changing your notes. This runs extraction, merging,
+automatic name grouping, combining, and database rebuilding in order.
+
+**Advanced > Extraction** and **Advanced > Build Database** expose individual
+stages, scoped runs, dry runs, manual name grouping, and optional alias review.
+Alias check is not part of the normal World button. Use it in Advanced to
+compare names with an existing database before combining.
+
+## Prerequisites
+
+- Install uv as described in [README.md](README.md). Run the commands below
+  from the project folder through uv, e.g. `uv run python -m extraction_pipeline.cli ...`,
+  or with the project's `.venv` activated.
+- Choose **Claude** or **ChatGPT** and save an API key in the dashboard, or set
+  `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`. An environment variable takes priority
+  over a saved key. Extraction and automatic grouping incur API charges.
+- Select a model your account can use. The provider receives selected note
+  content for extraction and extracted names for grouping.
+- Choose your Markdown notes folder and an output folder. Notes are read;
+  generated data is written to the output folder. Keep output separate from
+  source notes; the current output folder is automatically excluded.
+
+The dashboard creates `extraction_pipeline/config.local.yaml` for model and
+concurrency settings. This file is ignored by Git. CLI commands prefer it when
+present, otherwise use the portable `config.yaml`; `--config` selects another
+file explicitly. World folders live in the user's world registry rather than
+in the public defaults.
 
 ## Output layout
 
-Everything under `--out` splits into two folders:
+Under your chosen output folder:
 
-- **`process/`** — system/intermediate files: raw per-chunk output (this
-  doubles as the resumability cache, R5), merge working files, the name
-  audit, `name_groups.json`, quarantined units. Not meant to be read by
-  hand.
-- **`result/`** — the final, flat, human-facing output: one JSON file per
-  schema (`characters.json`, `locations.json`, `events.json`,
-  `threads.json`, `relationships.json`) plus `RUN_SUMMARY.md`. Nothing
-  else lives here.
+- `process/<schema>/`: reusable raw per-chunk JSON cache.
+- `process/extraction_manifest.json`: the current extraction plan.
+- `process/merged/<schema>/`: current per-note merged results.
+- `process/name_groups.json`: cross-note entity name groups.
+- `process/name_groups.previous.json`: the preceding grouping report, when replaced.
+- `process/_quarantine/`: units that failed validation.
+- `result/`: one flat JSON file per schema, `note_layers.json`, and the extraction
+  quality report `RUN_SUMMARY.md`.
+- `world.db`: the finished SQLite database.
+- `backup/`: up to three previous database versions.
 
-## Prerequisites (once, before any run)
+Schemas are characters, locations, items, factions, events, threads, and
+relationships. The World workflow uses all except threads; Advanced and the
+CLI can extract threads too. Relationships depend on characters and run last.
 
-- **Ollama running locally** with the model pulled:
-  ```powershell
-  ollama pull qwen3:32b
-  curl http://localhost:11434/api/version   # confirms it's up
-  ```
-  On Windows, prefer the Ollama desktop app (auto-starts its server) over
-  manually running `ollama.exe serve` — running both fights over the port
-  and can crash a job mid-run.
-- **Python environment**:
-  ```powershell
-  cd d:\Python\Projects\qwen
-  .venv\Scripts\activate
-  pip install -r requirements.txt
-  ```
-- **`extraction_pipeline/config.yaml`** points at the right vault and
-  output folder (`vault_path`, `output_path`), and lists any folders that
-  should never be scanned (`exclude_dirs` — already excludes the
-  pipeline's own output folder and the player-journal folder).
-- The vault is only ever **read** — nothing in this pipeline writes back
-  into it (R1.1). All output goes under `output_path`.
-
-## Step 1 — Extraction (required, run first)
+## 1. Extract notes
 
 ```powershell
-python -m extraction_pipeline.cli --out "<output dir>" [--only "<glob>"] [--schema NAME ...] [--dry-run]
+python -m extraction_pipeline.cli --vault "<notes folder>" --out "<output folder>" --provider openai --model "<model ID>"
 ```
 
-**Prerequisites:** Ollama up, vault readable, `--out` writable.
+Use `--provider anthropic` for Claude.
+Useful flags:
 
-**Key flags:**
-- `--only "chapters/*"` — repeatable, OR'd together; scope the run to
-  vault-relative path globs instead of the whole vault.
-- `--schema characters` — repeatable; default is all five
-  (characters, locations, events, threads, relationships).
-- `--dry-run` — times a few real sample calls and prints a projected
-  total runtime, without writing any output. Always worth running before
-  committing to a multi-hour job — but treat the estimate as a rough
-  order of magnitude, not a promise: it samples a small, fixed set of
-  calls, so a scope dominated by unusually dense notes can under- or
-  overshoot noticeably.
-- `--sample N` / `--limit N` — process only N notes (useful for a quick
-  smoke test).
-- `--force` — ignore the cache and reprocess everything.
+- `--only "chapters/*"`: select vault-relative globs; repeat to include several.
+  Explicitly naming an excluded folder includes it, except for the output folder.
+- `--schema characters`: select schemas; repeat for several. The configured list
+  applies when no schema is specified.
+- `--layer canon`, `account`, or `reference`: choose the source's meaning.
+- `--sample N` / `--limit N`: process at most N notes.
+- `--dry-run`: make real sample calls and estimate runtime without writing
+  extraction output. API calls in a dry run are still billed.
+- `--max-chunk-chars N`: cap the chunk size, preserving paragraph boundaries.
+- `--force`: bypass cached results.
+- `--concurrency N`: change the number of parallel extraction calls.
 
-**Expected result:** for every (note, schema, chunk) unit, one JSON file
-under `<out>/process/<schema>/<note relative path, minus .md>.chunk-<N>.json`,
-plus `<out>/result/RUN_SUMMARY.md` (files touched, units cached/quarantined,
-per-schema entity counts, quote-match rate, worst-mismatch files).
+Each unit is validated and quote-checked. Invalid structure is retried; an
+exhausted unit is quarantined. A quote that does not match its source is retained
+with `verified: false`, so inspect the summary's quote-match and quarantine data.
 
-**Notes on running it:**
-- Safe to kill at any time (Ctrl+C, closing the terminal, a crash) — every
-  output file is written atomically, so there is never a partial/corrupt
-  file. Re-running the exact same command afterwards resumes: already-done
-  units are skipped via their cache key (note content hash + schema +
-  prompt version + model + chunk index), only the interrupted unit and
-  whatever's left actually re-run.
-- A note that fails structural validation is retried up to 3 times with
-  the error fed back to the model; if it still fails, that unit is
-  quarantined (logged, skipped, run continues) rather than blocking the
-  rest of the job.
-- A fact/quote that can't be found verbatim in the source note is **not**
-  discarded — it's kept in the output tagged `verified: false`, so no data
-  is silently lost. The quote-match rate in `RUN_SUMMARY.md` is a quality
-  signal to spot-check, not a pass/fail gate.
-- `relationships` always runs after `characters` for the same note/chunk
-  (it depends on the characters that were extracted), regardless of the
-  order given in `config.yaml` or `--schema`.
-- Determinism is *not* fully guaranteed in practice: `temperature=0` and a
-  fixed seed are set, but identical input can still produce a somewhat
-  different quote-match rate between runs on this GPU/Ollama setup — a
-  known, accepted limitation, not something a re-run will "fix" reliably.
+Successful units are written atomically. Rerunning reuses valid cache entries,
+and renamed notes can reuse unchanged content without another model call.
+Model output can vary between identical calls.
 
-## Step 2 — Merge chunks (required before Steps 3–5)
+## 2. Merge current chunks
 
 ```powershell
-python -m extraction_pipeline.merge --out "<same output dir as Step 1>" [--schema NAME ...]
+python -m extraction_pipeline.merge --out "<output folder>"
 ```
 
-**Prerequisites:** Step 1 has produced at least one
-`process/<schema>/*.chunk-N.json` file. `--out` is the same top-level
-folder given to Step 1 (not `process/` itself — it's added automatically).
+The manifest selects the current note hashes, chunk indexes, model, prompt
+version, chunk budget, and source layer. Raw chunks from deleted or renamed notes, surplus
+chunks from shortened notes, and stale output from failed re-extraction stay in
+cache but do not contribute to the new merged results.
 
-**What it does:** groups a note's chunk files by schema, combines each
-group into one file. Entities are merged only on an *exact* name match;
-facts with an identical quote are deduped; conflicting scalar values
-become a list instead of one being silently chosen; every fact is tagged
-with the note and chunk it came from. Deliberately **no model calls, no
-fuzzy matching, no cross-note logic** — same input always gives the same
-output.
+A scoped extraction preserves unchanged results outside the scope. Changed,
+deleted, excluded, or too-short notes are omitted until eligible and extracted
+again. To update everything, leave the folder selection empty. Start with an
+extraction run after upgrading a legacy output folder; directories without a
+manifest still support the legacy merge behavior.
 
-**Expected result:** `<out>/process/merged/<schema>/<note relative path,
-minus .md>.json` — one file per note per schema.
+Merge combines exact entity names within a note, deduplicates identical quotes,
+and keeps conflicting scalar values visible rather than choosing one silently.
 
-## Step 3 — List entity names (required before Step 4)
+## 3. Inspect names (optional)
 
 ```powershell
-python -m extraction_pipeline.list_names --root "<out>/process/merged" [--out "<file>"]
+python -m extraction_pipeline.list_names --root "<output folder>/process/merged"
 ```
 
-**Prerequisites:** Step 2's `process/merged/` folder exists.
+This is a deterministic audit of extracted entity names and references, with
+no model call.
 
-**What it does:** recursively scans the merged JSON for every entity with
-a `name` field (characters, locations) and flattens them into one list —
-a plain audit, no model call, no deduplication.
+## 4. Group name variants
 
-**Expected result:** a text report of every entity name found (printed to
-stdout, or written to `--out` if given — put it under `process/` too,
-it's diagnostic, not a final deliverable). This exists to see the
-cross-note name-variant problem (e.g. "Каладвен" vs "Каладвен д'Аранетт")
-before asking the model to solve it in Step 4.
+The World button performs this automatically with Sol or Opus, independently
+of the extraction model. A local extraction run uses a saved Claude key first,
+then an OpenAI key. Existing groups are reused while the name set and prompt
+version are unchanged; additions or removals regenerate them and preserve the
+previous report. This is the model-assisted post-processing stage.
 
-## Step 4 — Group name variants (required before Step 5)
+Without an API key, use **Advanced > Build Database > Build the hand-off**,
+copy the prompt into your chat client, then paste and validate its JSON result.
+
+The standalone CLI uses your configured provider/model:
 
 ```powershell
-python -m extraction_pipeline.group_names --root "<out>/process/merged" --out "<out>/process/name_groups.json" [--model NAME]
+python -m extraction_pipeline.group_names --root "<output folder>/process/merged" --out "<output folder>/process/name_groups.json"
 ```
 
-**Prerequisites:** Step 2's `process/merged/` folder exists; Ollama up.
-**This is the only post-processing step that calls the model** — every
-other step in this pipeline (merge, list_names, combine_entities) is
-deterministic and model-free by design.
+Review low-confidence groups if identity matters. Invented names are dropped,
+duplicate claims keep their first group, and omitted names become singletons.
 
-**What it does:** sends the flat name list to qwen3 once, asking it to
-cluster names that refer to the same character/location and rate its
-confidence (`high` / `medium` / `low`) per group. Every input name is
-guaranteed to end up in exactly one output group — any name the model
-omits is recovered as its own singleton group (flagged
-`ungrouped: model omitted this name`); any name claimed by more than one
-group keeps only its first claim (flagged as `duplicated_across_groups`).
-
-**Expected result:** `<out>/process/name_groups.json` — `{groups:
-[{names: [...], confidence: "..."}], issues: {...}}`. Worth a quick human
-skim before Step 5, especially any `medium`/`low`-confidence groups or
-flagged issues, since this file directly decides what gets merged as "the
-same entity."
-
-## Step 5 — Produce result/ (final step)
+## 5. Combine and build the database
 
 ```powershell
-python -m extraction_pipeline.combine_entities --merged "<out>/process/merged" --groups "<out>/process/name_groups.json" --out "<out>/result"
+python -m extraction_pipeline.combine_entities --merged "<output folder>/process/merged" --groups "<output folder>/process/name_groups.json" --out "<output folder>/result"
+python -m world_index.build --result "<output folder>/result=canon" --out "<output folder>/world.db"
 ```
 
-**Prerequisites:** Steps 2 and 4 both done.
+Combine folds characters, locations, items, and factions using the name groups.
+Other schemas are flattened. Empty schema files are rewritten too, so deleting
+the last entity cannot leave an old result behind.
 
-**What it does:** for characters/locations (the schemas with a `name`
-field), applies `name_groups.json`'s groupings to fold matching entities
-from *different notes* into one combined record — canonical name is the
-longest variant in the group, other variants become aliases, facts are
-merged/deduped the same way Step 2 does. For events/threads/relationships
-(no `name` field, so nothing to group by), it just flattens every note's
-merged entities into one list — no data lost, since each fact already
-carries the note/chunk it came from. No model calls either way — purely
-mechanical application of Step 2 and Step 4's output.
+Repeat `--result DIR=LAYER` to build from additional result folders. Per-note
+layers in `note_layers.json` override that folder's declared fallback layer.
+The new database is built in a temporary file and replaces the current database
+only on success; the previous database is backed up first.
 
-**Expected result:** `<out>/result/characters.json`,
-`locations.json`, `events.json`, `threads.json`, `relationships.json` —
-one flat file per schema, nothing else in the folder besides
-`RUN_SUMMARY.md` (from Step 1).
+The MCP server refreshes its read-only in-memory snapshot on the next query
+following a rebuild. Restart an existing server once after upgrading from the
+older version that kept a database file open on Windows. See the [MCP guide](world_index/MCP_README.md)
+and [CLI query guide](world_index/CLI_README.md) for querying the finished world.
 
-## Full pipeline, start to finish
+## Migrating an old output layout
+
+If output predates the `process/` and `result/` split:
 
 ```powershell
-$out = "D:\DnD\Campaigns\Tyranny of Dragons\Knowledge Base\Context\<Name>"
-
-python -m extraction_pipeline.cli --out $out --dry-run                                          # size it first
-python -m extraction_pipeline.cli --out $out                                                     # Step 1
-python -m extraction_pipeline.merge --out $out                                                   # Step 2
-python -m extraction_pipeline.list_names --root "$out\process\merged" --out "$out\process\entity_names.txt"   # Step 3
-python -m extraction_pipeline.group_names --root "$out\process\merged" --out "$out\process\name_groups.json"  # Step 4
-python -m extraction_pipeline.combine_entities --merged "$out\process\merged" --groups "$out\process\name_groups.json" --out "$out\result"  # Step 5
+python -m extraction_pipeline.reorganize_output --out "<output folder>"
 ```
 
-**End-to-end expected result:** given N `.md` notes under `--out`'s
-scope, `<out>/result/` ends up with one clean flat file per schema
-(every entity/event/thread/relationship the run found, each fact traced
-back to its source note and chunk) plus `RUN_SUMMARY.md` as the run's
-quality report (quarantine count, quote-match rate, worst files).
-Everything else the pipeline produced along the way — raw per-chunk
-output, merge working files, the name audit, `name_groups.json` — stays
-in `<out>/process/`.
-
-Steps 3–5 only need re-running when Step 1 is re-run over a changed or
-expanded scope (new notes → new name variants to resolve). Step 1 itself
-is safe and cheap to re-run any time — cached units are skipped.
-
-## Migrating an old-layout output folder
-
-Output produced before this process/result split existed sits flat —
-`<out>/<schema>/`, `<out>/merged/`, `<out>/combined/`, etc. Reorganize it
-in place (no re-extraction, no model calls except none — it's pure
-filesystem moves plus rerunning Step 5's logic against the moved files):
-
-```powershell
-python -m extraction_pipeline.reorganize_output --out "<output dir>"
-```
-
-Safe to run more than once — anything already in the new layout, or
-simply missing, is skipped. Requires `merged/` and `name_groups.json` to
-already exist (i.e. Steps 2 and 4 already ran under the old layout) to
-regenerate `result/`; otherwise it moves what it can and tells you what's
-still missing.
+This moves existing generated files into the new layout. Already-moved or
+missing files are skipped. Rerun extraction and the subsequent stages to create
+a manifest and reconcile current notes.
