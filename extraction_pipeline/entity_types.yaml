@@ -1,0 +1,91 @@
+# Entity types the extraction pipeline looks for in notes.
+#
+# A world can replace this whole list with its own entity_types.yaml in its
+# output folder (next to world.db). Each type is one extraction pass per chunk
+# of every note, so each one costs money; remove a type to stop extracting it.
+#
+# Per type:
+#   kind     — the singular name stored in the database and used by queries
+#   label    — how the dashboard shows it
+#   named    — true: entities have a name and are merged across notes by it
+#              (characters, places); false: each one is a separate occurrence
+#              (events, open questions)
+#   title    — for named: false, the field holding its one-line summary
+#   quote    — for named: false, whether it carries one supporting quote
+#   facts    — whether it carries a list of quoted facts (default: true)
+#   prompt   — a hand-written prompt in prompts/; leave it out to generate one
+#              from `describe` and the fields (prompts/custom_entity.md)
+#   describe — what counts as this type; used by the generated prompt
+#   fields   — extra fields, in order:
+#                type: text | list | enum (enum needs `values`)
+#                required: true — the model must always fill it in
+#                link: [types] — the value names an entity of these types;
+#                  it becomes a relation in the database, called `edge`
+#                observe: false — do not also store a single-valued link as
+#                  a plain observation
+
+characters:
+  kind: character
+  label: Characters
+  named: true
+  prompt: characters.md
+  fields:
+    role: {type: text}
+
+locations:
+  kind: location
+  label: Locations
+  named: true
+  prompt: locations.md
+  fields:
+    type: {type: enum, values: [settlement, building, region, plane, other]}
+    parent_location: {type: text}
+
+items:
+  kind: item
+  label: Items
+  named: true
+  prompt: items.md
+  fields:
+    kind: {type: enum, values: [artifact, weapon, armour, device, document, substance, other]}
+    held_by: {type: text, link: [characters, factions], edge: held_by}
+    located_at: {type: text, link: [locations], edge: located_at}
+
+factions:
+  kind: faction
+  label: Factions
+  named: true
+  prompt: factions.md
+  fields:
+    kind: {type: enum, values: [state, military, religious, criminal, commercial, arcane, political, other]}
+    leader: {type: text, link: [characters, factions], edge: led_by}
+    members: {type: list, link: [characters, factions], edge: member_of}
+    based_at: {type: text, link: [locations], edge: based_at}
+
+events:
+  kind: event
+  label: Events
+  named: false
+  title: summary
+  quote: true
+  prompt: events.md
+  fields:
+    participants: {type: list, link: [characters], edge: participant}
+    location: {type: text}
+    time_marker: {type: text}
+    anchor: {type: text}
+    absolute_date: {type: text}
+
+threads:
+  kind: thread
+  label: Threads
+  named: false
+  title: description
+  quote: true
+  facts: false
+  prompt: threads.md
+  fields:
+    kind: {type: enum, values: [hook, promise, prophecy, debt, mystery, other], required: true}
+    raised_by: {type: text, link: [characters], edge: raised_by, observe: false}
+    involves: {type: list, link: [characters], edge: involves}
+    status: {type: enum, values: [open, resolved, unknown], required: true}

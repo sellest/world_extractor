@@ -53,7 +53,6 @@ class Settings(BaseModel):
     # cache key: changing it re-extracts everything.
     max_chunk_chars: int = 2500
 
-    schemas: list[str] = Field(default_factory=lambda: ["characters", "locations", "events", "threads"])
     prompts_dir: Path = Path("prompts")
 
     @property

@@ -47,7 +47,8 @@ def grouping_provider(settings) -> str | None:
     return settings.provider if settings.provider in FRONTIER_GROUPING_MODELS else None
 
 
-def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
+def ensure_frontier_groups(root: Path, out: Path, settings,
+                           reference_fields: tuple[str, ...] | None = None) -> dict:
     """Reuse complete groups; otherwise group with Sol/Opus and save atomically.
 
     Never replace a previous result until the API call and validation succeed.
@@ -56,7 +57,7 @@ def ensure_frontier_groups(root: Path, out: Path, settings) -> dict:
     provider = grouping_provider(settings)
     if provider is None:
         raise ProviderConfigError("Add a Claude or OpenAI API key in System → Setup, or use the manual hand-off.")
-    names = sorted(collect_names(root))
+    names = sorted(collect_names(root, reference_fields))
     version, _ = load_prompt(settings.prompts_dir / "name_grouping.md")
     previous = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
     if previous is not None:

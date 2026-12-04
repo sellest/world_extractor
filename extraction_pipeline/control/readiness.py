@@ -1,7 +1,6 @@
 """Prerequisite messages shared by the dashboard's action controls."""
 from pathlib import Path
 
-from extraction_pipeline.schemas import ALL_SCHEMAS
 from world_index.worlds import WorldPaths
 
 
@@ -9,9 +8,13 @@ def world_badge_state(name: str | None, paths: WorldPaths | None, db: Path | Non
     if not name:
         return "Active World: none", "bg-grey-6 text-white", "Select a saved world or create one."
     database = db or (paths.db if paths else None)
+    # Any entity type's folder counts, the world's own types included;
+    # merged/ and _quarantine/ hold no usable extraction output.
     extracted = bool(database and database.is_file()) or bool(
-        paths and any(next((paths.process / schema).rglob("*.chunk-*.json"), None) is not None
-                      for schema in ALL_SCHEMAS)
+        paths and paths.process.is_dir() and any(
+            next(folder.rglob("*.chunk-*.json"), None) is not None
+            for folder in paths.process.iterdir()
+            if folder.is_dir() and folder.name != "merged" and not folder.name.startswith("_"))
     )
     if extracted:
         detail = "Database available." if database and database.is_file() else "Extraction results available. Build the database to query this world."

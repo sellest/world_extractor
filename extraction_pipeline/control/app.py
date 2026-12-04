@@ -40,11 +40,26 @@ from extraction_pipeline.control import prompt_store as pstore
 from extraction_pipeline.control.queue_manager import QueueManager
 from extraction_pipeline.control.world_pipeline import WorldPipeline, PipelineStopped, source_signature
 from extraction_pipeline.providers import PROVIDERS, ProviderConfigError, list_models, make_client
-from extraction_pipeline.schemas import ALL_SCHEMAS
+from extraction_pipeline import entity_types
 
 AR_NO_MERGE = "Don't merge (new entity)"
 WORLD_HEADER = "World"
-UI_SCHEMAS = [schema for schema in ALL_SCHEMAS if schema != "threads"]
+
+
+def _ui_schemas(p: world_registry.WorldPaths | None) -> list[str]:
+    """The passes the dashboard runs for a world: its entity types, without
+    `threads` — hidden from the dashboard since 2026-10-06. Threads already
+    extracted are still combined into the database."""
+    registry = entity_types.for_output(p.out) if p else entity_types.defaults()
+    return [schema for schema in registry.schemas if schema != "threads"]
+
+
+def _reference_fields(p: world_registry.WorldPaths) -> tuple[str, ...]:
+    """The world's link fields: names in them need grouping too."""
+    return entity_types.for_output(p.out).reference_fields()
+
+
+UI_SCHEMAS = _ui_schemas(None)
 
 README_TEXT = """
 ## Get started
@@ -635,7 +650,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             if not _pdf_ready():
                                 return
                             globs = [f"{f}/*" for f in folder_select.value] or None
-                            schemas = schema_select.value or list(UI_SCHEMAS)
+                            schemas = schema_select.value or _ui_schemas(p)
                             provider = PROVIDERS.get(settings.provider, settings.provider)
                             dry_run_result.set_text(f"running dry-run against {provider} ({settings.model})...")
                             # A real dry-run makes a few real, multi-second model calls — never
@@ -664,7 +679,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             if not _pdf_ready():
                                 return
                             globs = [f"{f}/*" for f in folder_select.value] or ["*"]
-                            schemas = schema_select.value or list(UI_SCHEMAS)
+                            schemas = schema_select.value or _ui_schemas(p)
                             world_pipeline.invalidate(_world_key(p))
                             qm.add_job(str(p.vault), str(p.root), globs, schemas,
                                        dry_run_estimate=do_dry_run.last_estimate, layer=layer_select.value)
@@ -832,7 +847,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                             return
 
                         try:
-                            _ar_handoff = ar.build_handoff(root, settings.prompts_dir)
+                            _ar_handoff = ar.build_handoff(root, settings.prompts_dir, _reference_fields(p))
                         except Exception as e:
                             _ar_handoff = None
                             ar_status_label.set_text(f"Could not build the hand-off: {type(e).__name__}: {e}")
@@ -1420,7 +1435,7 @@ def do_world_stop():
 
 async def _extract_world(p, folders, layer):
     job = qm.start_exclusive_job(str(p.vault), str(p.root),
-                                 [f"{folder}/*" for folder in folders] or ["*"], list(UI_SCHEMAS), layer)
+                                 [f"{folder}/*" for folder in folders] or ["*"], _ui_schemas(p), layer)
     while True:
         qm.poll()
         if qm.active is None:
@@ -1469,11 +1484,11 @@ async def do_world_update():
         return await _extract_world(p, folders, layer)
 
     async def merge():
-        written = await run.io_bound(merge_mod.merge_all, p.process, list(UI_SCHEMAS))
+        written = await run.io_bound(merge_mod.merge_all, p.process, _ui_schemas(p))
         return f"{len(written)} note/schema groups"
 
     async def group():
-        report = await run.io_bound(gn.ensure_frontier_groups, p.merged, p.name_groups, current_settings)
+        report = await run.io_bound(gn.ensure_frontier_groups, p.merged, p.name_groups, current_settings, _reference_fields(p))
         return _grouping_summary(report)
 
     async def combine():
@@ -1514,7 +1529,7 @@ async def do_merge():
     p = _fn_paths()
     if p is None:
         return
-    schemas = fn_schema_select.value or list(UI_SCHEMAS)
+    schemas = fn_schema_select.value or _ui_schemas(p)
     fn_merge_status.set_text("merging...")
     written = await run.io_bound(merge_mod.merge_all, p.process, schemas)
     fn_merge_status.set_text(f"merged {len(written)} note/schema group(s) into {p.merged}")
@@ -1535,7 +1550,7 @@ async def do_auto_alias_review():
         provider = gn.grouping_provider(settings)
         model = gn.FRONTIER_GROUPING_MODELS.get(provider, "Sol or Opus")
         ar_status_label.set_text(f"Grouping names with {model}…")
-        report = await run.io_bound(gn.ensure_frontier_groups, p.merged, p.name_groups, settings)
+        report = await run.io_bound(gn.ensure_frontier_groups, p.merged, p.name_groups, settings, _reference_fields(p))
         ar_status_label.set_text(_grouping_summary(report))
     except Exception as e:
         ar_status_label.set_text(f"Name grouping stopped: {e}")
@@ -1569,7 +1584,7 @@ async def do_alias_check():
         return
 
     fn_check_status.set_text("collecting names...")
-    names = await run.io_bound(lambda: sorted(ln.collect_names(p.merged)))
+    names = await run.io_bound(lambda: sorted(ln.collect_names(p.merged, _reference_fields(p))))
     if not names:
         fn_check_status.set_text("no names found under merged/ — nothing to check")
         fn_alias_review_column.clear()
@@ -1715,7 +1730,7 @@ async def do_run_all():
     fn_all_progress.set_value(0)
     awaiting_review = False
     try:
-        schemas = fn_schema_select.value or list(UI_SCHEMAS)
+        schemas = fn_schema_select.value or _ui_schemas(p)
         written = await _run_all_step(1, "Merge note groups", merge_mod.merge_all, p.process, schemas, report_progress=True)
         fn_merge_status.set_text(f"merged {len(written)} note/schema group(s) into {p.merged}")
 
@@ -1723,7 +1738,7 @@ async def do_run_all():
             provider = gn.grouping_provider(settings)
             report = await _run_all_step(
                 2, f"Group names ({gn.FRONTIER_GROUPING_MODELS[provider]})",
-                gn.ensure_frontier_groups, p.merged, p.name_groups, settings,
+                gn.ensure_frontier_groups, p.merged, p.name_groups, settings, _reference_fields(p),
             )
             ar_status_label.set_text(_grouping_summary(report))
         if not p.name_groups.is_file():
@@ -1738,7 +1753,7 @@ async def do_run_all():
             await _finish_run_all(p)
             return
 
-        names = await _run_all_step(check_stage, "Collect names", lambda: sorted(ln.collect_names(p.merged)), complete_stage=False)
+        names = await _run_all_step(check_stage, "Collect names", lambda: sorted(ln.collect_names(p.merged, _reference_fields(p))), complete_stage=False)
         if not names:
             fn_check_status.set_text("no names found under merged/ — nothing to check")
             await _finish_run_all(p)

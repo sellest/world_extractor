@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from extraction_pipeline.combine_entities import combine_all, combine_entities, main
-from extraction_pipeline.schemas import ALL_SCHEMAS
+from extraction_pipeline import entity_types
 
 
 def _entity(name, **overrides):
@@ -163,7 +163,7 @@ def test_combine_writes_the_layer_of_every_note(tmp_path: Path):
 
     layers = json.loads((tmp_path / "result" / "note_layers.json").read_text(encoding="utf-8"))
     assert layers == {"chapters/01. X.md": "canon", "journals/diary.md": "account"}
-    total = len(ALL_SCHEMAS) + 1
+    total = len(entity_types.defaults().schemas) + 1
     assert progress[-2:] == [(total - 1, total, "note layers"), (total, total, "complete")]
 
 

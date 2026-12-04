@@ -5,7 +5,7 @@ model which one — if any — the new name is really an alias of. Always a
 proposal; the user confirms before anything is written to
 name_groups.json.
 
-Deliberately NOT part of SCHEMA_REGISTRY in __init__.py, same reasoning
+Deliberately NOT an entity type (entity_types.yaml), same reasoning
 as name_groups.py: this runs its own small driver, not the per-note
 runner."""
 from __future__ import annotations

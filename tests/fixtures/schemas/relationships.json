@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "RelationshipEntity": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "title": "To",
+          "type": "string"
+        },
+        "nature": {
+          "title": "Nature",
+          "type": "string"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "nature",
+        "quote"
+      ],
+      "title": "RelationshipEntity",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What we ask the model for: only the entities array (R9).",
+  "properties": {
+    "entities": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RelationshipEntity"
+      },
+      "title": "Entities",
+      "type": "array"
+    }
+  },
+  "title": "RelationshipExtractionResult",
+  "type": "object"
+}

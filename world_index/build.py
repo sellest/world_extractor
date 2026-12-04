@@ -1,9 +1,9 @@
 """
-D2 — loader. Reads the five result/*.json files for each journal plus
-their own already-baked-in aliases (see CAMPAIGN_INDEX_SPEC.md's Open
-Questions: no separate aliases.yaml — combine_entities.py already
-resolved characters/locations aliases) and writes world.db from
-scratch.
+D2 — loader. Reads the result/*.json files of each folder — one per entity
+type in the folder's entity_types.json (see extraction_pipeline/
+entity_types.py), plus relationships — with their already-baked-in aliases
+(combine_entities.py already resolved the named types' aliases) and writes
+world.db from scratch.
 
 Takes any number of result/ folders. Every fact carries the layer of the
 note it came from — "canon" (what's true, e.g. GM notes) or "account"
@@ -31,12 +31,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from extraction_pipeline import entity_types
+from extraction_pipeline.entity_types import EntityType
 from extraction_pipeline.layers import EXTRACTABLE_LAYERS
 from extraction_pipeline.cache import _replace_with_retry
 
 from .db import create_schema
-
-SCHEMAS = ["characters", "locations", "items", "factions", "events", "threads", "relationships"]
 
 # A rebuild always replaces world.db wholesale, and it's easy to aim at
 # the wrong path or run it against a half-populated result/ — so the
@@ -232,14 +232,15 @@ def _insert_relation(
 
 
 def _load_named_entities(
-    conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, schema: str, kind: str,
+    conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, entity_type: EntityType,
     layers: Layers, alias_index: AliasIndex,
 ) -> int:
-    """characters/locations: each dict is already a cross-note-combined
-    entity (see combine_entities.py) — one entities row per dict, aliases
-    from its own `aliases` + `source_names`, conflicting scalars (role,
-    type, parent_location) as observations with no single note of origin
-    (see db.py's comment on observations.note_path).
+    """Named types (characters, locations, ...): each dict is already a
+    cross-note-combined entity (see combine_entities.py) — one entities row
+    per dict, aliases from its own `aliases` + `source_names`, its
+    single-valued fields (role, type, parent_location, ...) as observations
+    with no single note of origin (see db.py's comment on
+    observations.note_path).
 
     A name already known to this kind's index (from an earlier result
     folder) attaches to that same entity instead of creating a second one:
@@ -247,7 +248,7 @@ def _load_named_entities(
     the layer it came from. The index is per kind, so a character and a
     location that share a name stay apart."""
     count = 0
-    for entity in _load_schema_file(result_dir, schema):
+    for entity in _load_schema_file(result_dir, entity_type.name):
         all_names = {entity["name"], *entity.get("aliases", []), *entity.get("source_names", [])}
         entity_id = alias_index.find(all_names)
         if entity_id is not None:
@@ -259,7 +260,7 @@ def _load_named_entities(
             conn.execute("UPDATE entities SET inferred = 0 WHERE id = ?", (entity_id,))
         if entity_id is None:
             cur = conn.execute(
-                "INSERT INTO entities (canonical_name, kind) VALUES (?, ?)", (entity["name"], kind)
+                "INSERT INTO entities (canonical_name, kind) VALUES (?, ?)", (entity["name"], entity_type.kind)
             )
             entity_id = cur.lastrowid
             count += 1
@@ -282,33 +283,14 @@ def _load_named_entities(
 
         facts = entity.get("facts") or []
         entity_layer = layers.of(facts[0].get("note_path")) if facts else layers.declared
-        scalar_fields = {
-            "character": ["role"],
-            "item": ["kind", "held_by", "located_at"],
-            "faction": ["kind", "leader", "based_at"],
-        }.get(kind, ["type", "parent_location"])
-        for field_name in scalar_fields:
-            raw = entity.get(field_name)
+        for spec in entity_type.fields:
+            if not spec.stored_as_observation:
+                continue
+            raw = entity.get(spec.name)
             values = raw if isinstance(raw, list) else [raw]
             for value in values:
-                _insert_observation(conn, notes_seen, entity_id, field_name, value, None, layers, entity_layer)
+                _insert_observation(conn, notes_seen, entity_id, spec.name, value, None, layers, entity_layer)
     return count
-
-
-# Which fields of a named entity point at another entity, and what the
-# resulting edge is called: (field, index to resolve against, nature).
-# A field holding a list produces one edge per name.
-ENTITY_EDGES: dict[str, tuple[tuple[str, tuple[str, ...], str], ...]] = {
-    "items": (
-        ("held_by", ("characters", "factions"), "held_by"),
-        ("located_at", ("locations",), "located_at"),
-    ),
-    "factions": (
-        ("leader", ("characters", "factions"), "led_by"),
-        ("members", ("characters", "factions"), "member_of"),
-        ("based_at", ("locations",), "based_at"),
-    ),
-}
 
 
 def _resolve_edge_target(target: str, index_names: tuple[str, ...], indexes: dict[str, AliasIndex]) -> int:
@@ -326,106 +308,90 @@ def _resolve_edge_target(target: str, index_names: tuple[str, ...], indexes: dic
     return indexes[index_names[0]].resolve_or_create(target)
 
 
+def _insert_links(
+    conn: sqlite3.Connection, notes_seen: set[str], from_id: int, record: dict, entity_type: EntityType,
+    note_path: str, layers: Layers, indexes: dict[str, AliasIndex],
+) -> int:
+    """One relation per name in each of the type's `link` fields (a list
+    field holds several), called by the field's `edge`."""
+    count = 0
+    for spec in entity_type.links:
+        value = record.get(spec.name)
+        for target in value if isinstance(value, list) else [value]:
+            if not target:
+                continue
+            to_id = _resolve_edge_target(target, spec.link, indexes)
+            _insert_relation(conn, notes_seen, from_id, to_id, spec.edge, None, note_path, layers)
+            count += 1
+    return count
+
+
 def _load_entity_edges(
     conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, layers: Layers,
-    indexes: dict[str, AliasIndex],
+    indexes: dict[str, AliasIndex], registry: entity_types.Registry,
 ) -> int:
-    """The `held_by` / `leader` / `based_at` style fields as relation
-    edges, once every named entity exists — an item's holder is a
-    character or a faction and a faction's seat is a location, so this
+    """A named entity's link fields (`held_by`, `leader`, `based_at`, ...)
+    as relation edges, once every named entity exists — an item's holder is
+    a character or a faction and a faction's seat is a location, so this
     can only run after those indexes are filled.
 
     Each edge is attributed to the entity's own first quoted note:
     relations need a note to belong to, and an entity's provenance is
     wherever it was written about."""
     count = 0
-    for schema, specs in ENTITY_EDGES.items():
-        for entity in _load_schema_file(result_dir, schema):
-            entity_id = indexes[schema].find({entity["name"], *entity.get("aliases", [])})
+    for entity_type in registry.named:
+        if not entity_type.links:
+            continue
+        for entity in _load_schema_file(result_dir, entity_type.name):
+            entity_id = indexes[entity_type.name].find({entity["name"], *entity.get("aliases", [])})
             facts = entity.get("facts") or []
             note_path = facts[0].get("note_path") if facts else None
             if entity_id is None or not note_path:
                 continue
-            for field_name, index_names, nature in specs:
-                value = entity.get(field_name)
-                targets = value if isinstance(value, list) else [value]
-                for target in targets:
-                    if not target:
-                        continue
-                    to_id = _resolve_edge_target(target, index_names, indexes)
-                    _insert_relation(conn, notes_seen, entity_id, to_id, nature, None, note_path, layers)
-                    count += 1
+            count += _insert_links(conn, notes_seen, entity_id, entity, entity_type, note_path, layers, indexes)
     return count
 
 
-def _load_events(conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, layers: Layers, characters: AliasIndex) -> int:
+def _load_occurrences(
+    conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, layers: Layers,
+    entity_type: EntityType, indexes: dict[str, AliasIndex],
+) -> int:
+    """events/threads and any other `named: false` type: every record is its
+    own entity, never merged across notes, called by its one-line title."""
     count = 0
-    for event in _load_schema_file(result_dir, "events"):
+    for record in _load_schema_file(result_dir, entity_type.name):
+        title = record[entity_type.title]
         cur = conn.execute(
-            "INSERT INTO entities (canonical_name, kind) VALUES (?, 'event')", (event["summary"],)
+            "INSERT INTO entities (canonical_name, kind) VALUES (?, ?)", (title, entity_type.kind)
         )
         entity_id = cur.lastrowid
         count += 1
-        # Unlike characters/locations (_load_named_entities), an event has no
-        # separate aliases/source_names — but it still needs its own name in
-        # `aliases`, or resolve_name (who/facts/related/where/timeline's
-        # entity= filter) can never find it by the exact name search itself
-        # prints, even though it's a perfectly real entity `search` finds.
+        # Unlike a named entity, an occurrence has no separate aliases — but it
+        # still needs its own title in `aliases`, or resolve_name
+        # (who/facts/related/where/timeline's entity= filter) can never find
+        # it by the exact name search itself prints, even though it's a
+        # perfectly real entity `search` finds.
         conn.execute(
             "INSERT INTO aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
-            (entity_id, event["summary"], normalize_name(event["summary"])),
+            (entity_id, title, normalize_name(title)),
         )
 
-        quotes = list(event.get("facts", []))
-        if event.get("quote"):
-            quotes.append(event["quote"])
+        quotes = list(record.get("facts", []))
+        if record.get("quote"):
+            quotes.append(record["quote"])
         for quote_obj in quotes:
             _insert_fact(conn, notes_seen, entity_id, quote_obj, layers)
 
-        # provenance for this event instance's own scalars: its own quote's
-        # note, falling back to its first fact's if it has no top-level quote
-        origin_note = (event.get("quote") or (quotes[0] if quotes else {})).get("note_path")
-        for field_name in ["time_marker", "anchor", "absolute_date", "location"]:
-            _insert_observation(conn, notes_seen, entity_id, field_name, event.get(field_name), origin_note, layers)
+        # provenance for this instance's own scalars: its own quote's note,
+        # falling back to its first fact's if it has no top-level quote
+        origin_note = (record.get("quote") or (quotes[0] if quotes else {})).get("note_path")
+        for spec in entity_type.fields:
+            if spec.stored_as_observation:
+                _insert_observation(conn, notes_seen, entity_id, spec.name, record.get(spec.name),
+                                    origin_note, layers)
 
         if origin_note:
-            for name in event.get("participants") or []:
-                to_id = characters.resolve_or_create(name)
-                _insert_relation(conn, notes_seen, entity_id, to_id, "participant", None, origin_note, layers)
-    return count
-
-
-def _load_threads(conn: sqlite3.Connection, notes_seen: set[str], result_dir: Path, layers: Layers, characters: AliasIndex) -> int:
-    count = 0
-    for thread in _load_schema_file(result_dir, "threads"):
-        cur = conn.execute(
-            "INSERT INTO entities (canonical_name, kind) VALUES (?, 'thread')", (thread["description"],)
-        )
-        entity_id = cur.lastrowid
-        count += 1
-        # See _load_events' comment: without this, threads() (the list-all
-        # command) still finds it, but who/facts/related/where by name never can.
-        conn.execute(
-            "INSERT INTO aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
-            (entity_id, thread["description"], normalize_name(thread["description"])),
-        )
-
-        quote_obj = thread.get("quote")
-        if quote_obj:
-            _insert_fact(conn, notes_seen, entity_id, quote_obj, layers)
-        origin_note = quote_obj.get("note_path") if quote_obj else None
-
-        for field_name in ["status", "kind"]:
-            _insert_observation(conn, notes_seen, entity_id, field_name, thread.get(field_name), origin_note, layers)
-
-        if origin_note:
-            raised_by = thread.get("raised_by")
-            if raised_by:
-                to_id = characters.resolve_or_create(raised_by)
-                _insert_relation(conn, notes_seen, entity_id, to_id, "raised_by", None, origin_note, layers)
-            for name in thread.get("involves") or []:
-                to_id = characters.resolve_or_create(name)
-                _insert_relation(conn, notes_seen, entity_id, to_id, "involves", None, origin_note, layers)
+            _insert_links(conn, notes_seen, entity_id, record, entity_type, origin_note, layers, indexes)
     return count
 
 
@@ -449,48 +415,49 @@ def build(conn: sqlite3.Connection, sources: list[tuple[Path, str]]) -> dict:
     declaring the layer its notes belong to (a folder whose own
     note_layers.json says otherwise wins, per note).
 
-    Named entities from every folder go into ONE shared index per kind, so
+    Named entities from every folder go into ONE shared index per type, so
     a character described in both a canon folder and an account folder is
     one entity carrying both layers' facts. That's also why this runs in
-    two passes: every folder's characters/locations must exist before any
-    folder's events/threads/relationships resolve names against them."""
+    two passes: every folder's named entities must exist before any
+    folder's links, occurrences and relationships resolve names against
+    them.
+
+    Each folder brings the entity types it was combined with
+    (entity_types.json); a folder from before those existed used the
+    defaults."""
     create_schema(conn)
     notes_seen: set[str] = set()
     report: dict = {"sources": []}
     source_files: dict[str, str] = {}
-    indexes = {
-        "characters": AliasIndex(conn),
-        "locations": AliasIndex(conn, kind="location"),
-        "items": AliasIndex(conn, kind="item"),
-        "factions": AliasIndex(conn, kind="faction"),
-    }
 
-    loaded = [(result_dir, load_layers(result_dir, layer)) for result_dir, layer in sources]
+    loaded = [(result_dir, load_layers(result_dir, layer), entity_types.for_result(result_dir))
+              for result_dir, layer in sources]
+    indexes: dict[str, AliasIndex] = {}
+    for _, _, registry in loaded:
+        for entity_type in registry.named:
+            indexes.setdefault(entity_type.name, AliasIndex(conn, kind=entity_type.kind))
 
-    for result_dir, layers in loaded:
+    for result_dir, layers, registry in loaded:
         counts = {
-            "characters": _load_named_entities(
-                conn, notes_seen, result_dir, "characters", "character", layers, indexes["characters"]),
-            "locations": _load_named_entities(
-                conn, notes_seen, result_dir, "locations", "location", layers, indexes["locations"]),
-            "items": _load_named_entities(
-                conn, notes_seen, result_dir, "items", "item", layers, indexes["items"]),
-            "factions": _load_named_entities(
-                conn, notes_seen, result_dir, "factions", "faction", layers, indexes["factions"]),
+            entity_type.name: _load_named_entities(
+                conn, notes_seen, result_dir, entity_type, layers, indexes[entity_type.name])
+            for entity_type in registry.named
         }
         report["sources"].append({"path": str(result_dir), "layer": layers.declared, "counts": counts})
-        for schema in SCHEMAS:
+        for schema in registry.schemas:
             path = result_dir / f"{schema}.json"
             if path.is_file():
                 source_files[str(path)] = _sha256_file(path)
 
-    characters = indexes["characters"]
-    for entry, (result_dir, layers) in zip(report["sources"], loaded):
-        _load_entity_edges(conn, notes_seen, result_dir, layers, indexes)
-        entry["counts"]["events"] = _load_events(conn, notes_seen, result_dir, layers, characters)
-        entry["counts"]["threads"] = _load_threads(conn, notes_seen, result_dir, layers, characters)
-        entry["counts"]["relationships"] = _load_relationships(conn, notes_seen, result_dir, layers, characters)
-    report["created_singletons"] = characters.created_singletons
+    for entry, (result_dir, layers, registry) in zip(report["sources"], loaded):
+        _load_entity_edges(conn, notes_seen, result_dir, layers, indexes, registry)
+        for entity_type in registry.occurrences:
+            entry["counts"][entity_type.name] = _load_occurrences(
+                conn, notes_seen, result_dir, layers, entity_type, indexes)
+        if "characters" in indexes:
+            entry["counts"]["relationships"] = _load_relationships(
+                conn, notes_seen, result_dir, layers, indexes["characters"])
+    report["created_singletons"] = indexes["characters"].created_singletons if "characters" in indexes else []
     report["ambiguous_order"] = ambiguous_episode_order(conn)
 
     conn.execute(

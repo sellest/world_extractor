@@ -23,12 +23,12 @@ from .prompt_loader import load_prompt
 from .schemas.name_groups import NameGroupingResult
 
 
-def build_handoff(root: Path, prompts_dir: Path) -> dict:
+def build_handoff(root: Path, prompts_dir: Path, reference_fields: tuple[str, ...] | None = None) -> dict:
     """Everything needed to hand this off to a frontier model: the sorted
     name list and a self-contained prompt (with the JSON schema spelled
     out in the text, since there's no structured-output constraint to
     lean on in a chat UI)."""
-    names = sorted(collect_names(root))
+    names = sorted(collect_names(root, reference_fields))
     prompt_version, prompt_body = load_prompt(prompts_dir / "name_grouping.md")
     prompt = prompt_body.replace("{{names}}", "\n".join(f"- {n}" for n in names))
     schema_json = json.dumps(NameGroupingResult.model_json_schema(), ensure_ascii=False, indent=2)

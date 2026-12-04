@@ -7,7 +7,7 @@ from pathlib import Path
 from .cache import atomic_write_json, compute_cache_key, existing_cache_key
 from .config import Settings
 from .discovery import NoteFile
-from .schemas import ALL_SCHEMAS
+from . import entity_types
 
 MANIFEST_NAME = "extraction_manifest.json"
 
@@ -32,7 +32,7 @@ def update_manifest(settings: Settings, discovered: list[NoteFile], jobs: list[t
     manifest = load_manifest(root)
     if manifest is None:
         manifest = {"version": 1, "vault": vault, "schemas": {}}
-        for schema in ALL_SCHEMAS:
+        for schema in entity_types.for_output(settings.output_path).schemas:
             entries = manifest["schemas"].setdefault(schema, {})
             for path in (root / schema).rglob("*.chunk-*.json"):
                 try:

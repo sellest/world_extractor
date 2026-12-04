@@ -1,23 +1,22 @@
-"""The shipped config.yaml IS the "default: all" the UI and CLI mean.
+"""A run with no explicit --schema runs every pass the entity types define.
 
-A pass that exists in code but is missing from this list is silently never
-run: `--schema` defaults to None, which falls through to settings.schemas.
-That is how `items` and `factions` sat unused through a 1010-unit run.
+That list used to live in config.yaml as well, where it could drift from the
+code: that is how `items` and `factions` sat unused through a 1010-unit run.
 """
 from pathlib import Path
 
+from extraction_pipeline import entity_types
 from extraction_pipeline.config import load_settings
-from extraction_pipeline.schemas import ALL_SCHEMAS
+from extraction_pipeline.runner import _passes
 
 CONFIG = Path(__file__).resolve().parents[1] / "extraction_pipeline" / "config.yaml"
 
 
-def test_the_shipped_config_runs_every_schema_we_have():
-    settings = load_settings(CONFIG)
-    assert set(settings.schemas) == set(ALL_SCHEMAS), (
-        "config.yaml's `schemas:` list has drifted from ALL_SCHEMAS — a run with no "
-        f"explicit --schema would skip {sorted(set(ALL_SCHEMAS) - set(settings.schemas))}"
-    )
+def test_a_run_without_schema_runs_every_entity_type(tmp_path):
+    settings = load_settings(CONFIG, output_path=tmp_path)
+    schemas, _, _ = _passes(settings, None)
+    assert schemas == entity_types.defaults().schemas
+    assert schemas[-1] == "relationships"
 
 
 def test_public_defaults_have_no_machine_specific_paths():

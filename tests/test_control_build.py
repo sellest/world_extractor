@@ -204,7 +204,7 @@ def test_api_build_groups_names_before_combine_on_first_run(dashboard, monkeypat
     paths.db.unlink()
     monkeypatch.setattr(app, "settings", app.settings.model_copy(update={"provider": provider}))
 
-    def group(root, out, settings):
+    def group(root, out, settings, _fields=None):
         assert root == paths.merged
         assert settings.provider == provider
         assert not app.ce.combine_all.called
