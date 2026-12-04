@@ -377,7 +377,7 @@ it. The dashboard's "Update world" button runs `update` itself.
 | `update [--schema T]` | extract the chosen notes (one run per layer) → merge → group names → combine → build. Notes left out leave the world, but their extraction stays cached, so choosing them again is free. **Calls paid models** |
 | `update --only FOLDER --layer L` | one extraction of these folders as this layer, ignoring the remembered choice; other notes keep what they had |
 | `update --estimate` | what `update` would extract, from file reads only — no model call |
-| `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after |
+| `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after. `--check` only says, for each app, whether it is `missing`, `outdated` (it starts another install's server) or `ok` |
 | `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
 | `types --disable T` / `--enable T` | switches a type off (left out of the next build, free) or back on (**extracted from every note on the next update, paid**) |
 | `types --add LABEL --describe TEXT [--occurrence] [--field LABEL[:text\|list\|enum[:A,B]]]` | adds a simple type of the world's own, with a generated prompt; `--remove T` takes it out |

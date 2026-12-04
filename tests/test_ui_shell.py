@@ -170,3 +170,31 @@ def test_the_world_screen_runs_the_remembered_choice(tmp_path):
     assert "--layer" not in screen and "--only" not in screen
     scoped = runner.command("Test", Path("config.yaml"), ["player"], "account", [])
     assert scoped[scoped.index("--layer") + 1] == "account" and scoped[scoped.index("--only") + 1] == "player"
+
+
+def test_connection_status_tells_missing_outdated_and_ok_apart(tmp_path):
+    config = tmp_path / "claude_desktop_config.json"
+    assert manage.connection_status("claude", config) == "missing"
+    manage.connect("claude", config)
+    assert manage.connection_status("claude", config) == "ok"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["mcpServers"]["world"]["command"] = "C:/old/install/python.exe"  # the project moved since
+    config.write_text(json.dumps(data), encoding="utf-8")
+    assert manage.connection_status("claude", config) == "outdated" and manage.is_connected("claude", config)
+    config.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="can't read"):
+        manage.connection_status("claude", config)
+
+
+def test_cli_connect_check_names_each_app(monkeypatch, capsys, tmp_path):
+    import sys
+
+    from extraction_pipeline.control import mcp_setup
+    from world_index import cli
+
+    monkeypatch.setattr(mcp_setup, "default_config_path", lambda client="claude": tmp_path / f"{client}.cfg")
+    monkeypatch.setattr(sys, "argv", ["world", "connect", "--check"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.splitlines() == ["Claude Desktop: missing", "ChatGPT desktop / Codex: missing"]

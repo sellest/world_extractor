@@ -93,9 +93,11 @@ The interface is in English or Russian (the switch is in the header).
 3. Open the world. **Estimate** shows what an update would send to the model,
    for free; **Build world** builds it. Later, use **Update world** after
    editing, adding, moving, or deleting notes.
-4. Press **Connect to Claude Desktop**, restart it, and ask it to select your
-   world. See the [MCP guide](world_index/MCP_README.md). ChatGPT desktop and
-   Codex are set up under **Developer > System > MCP Setup**.
+4. Press the chat button in the header (or **Chat apps** on the world's
+   screen) and connect Claude Desktop or ChatGPT desktop / Codex. Quit the app
+   completely, open it again, and ask it to select your world. One connection
+   serves every world. If the project moves, the window says the connection is
+   outdated: press **Update**. See the [MCP guide](world_index/MCP_README.md).
 
 **Change folders** (on the world's screen) points the world at another notes folder or results folder; the results move with it, so nothing is extracted again.
 

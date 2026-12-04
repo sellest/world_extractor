@@ -56,6 +56,8 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
 
     p = sub.add_parser("connect", help="add the world server to Claude Desktop (or ChatGPT) — restart it after")
     p.add_argument("--client", choices=("claude", "chatgpt"), default="claude")
+    p.add_argument("--check", action="store_true",
+                   help="only say, for each app, whether the world server is missing, outdated or ok")
 
     p = sub.add_parser("notes", parents=[common_sub],
                        help="which notes the world reads, and what each folder's notes are (remembered)")
@@ -257,10 +259,26 @@ def connect(client: str = "claude", config_path: Path | None = None) -> Path:
 
 
 def is_connected(client: str = "claude", config_path: Path | None = None) -> bool:
+    return connection_status(client, config_path) != "missing"
+
+
+def connection_status(client: str = "claude", config_path: Path | None = None) -> str:
+    """"missing" (the app has no world server), "outdated" (it starts the
+    server from another install or Python, e.g. after the project moved:
+    connect again), or "ok". Raises ValueError if the app's config can't be
+    read."""
     from extraction_pipeline.control import mcp_setup
 
+    if client not in mcp_setup.CLIENTS:
+        raise ValueError(f"unknown client {client!r}; use one of {', '.join(mcp_setup.CLIENTS)}")
     path = config_path or mcp_setup.default_config_path(client)
-    return mcp_setup.describe_status(path, mcp_setup.build_world_server_entry(None), client)["world_present"]
+    try:
+        status = mcp_setup.describe_status(path, mcp_setup.build_world_server_entry(None), client)
+    except (ValueError, OSError) as e:  # a hand-edited config with a typo, or unreadable
+        raise ValueError(f"can't read {path}: {e}") from e
+    if not status["world_present"]:
+        return "missing"
+    return "ok" if status["up_to_date"] else "outdated"
 
 
 def cmd_worlds(args) -> int:
@@ -304,6 +322,16 @@ def cmd_edit(args) -> int:
 
 
 def cmd_connect(args) -> int:
+    from extraction_pipeline.control import mcp_setup
+
+    if args.check:
+        for client, label in mcp_setup.CLIENTS.items():
+            try:
+                state = connection_status(client)
+            except ValueError as e:
+                state = str(e)
+            print(f"{label}: {state}")
+        return 0
     path = connect(args.client)
     print(f"added the world server to {path} — restart the app to pick it up")
     return 0
