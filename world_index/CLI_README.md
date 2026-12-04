@@ -395,6 +395,7 @@ it. The dashboard's "Update world" button runs `update` itself.
 | `create NAME --notes DIR --out DIR [--source DIR=LAYER]` | registers a world (`--replace` to overwrite one) |
 | `update [--only FOLDER] [--layer L] [--schema T]` | extract → merge → group names → combine → build. **Calls paid models** |
 | `update --estimate` | what `update` would extract, from file reads only — no model call |
+| `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after |
 | `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
 | `fix list` / `fix undo ID` | corrections and whether each still applies; remove one |
 | `fix delete-fact FACT_ID` | removes a wrong fact (`#fN`) |

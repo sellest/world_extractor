@@ -82,21 +82,28 @@ uv run main.py
 ```
 
 The first start takes a minute while uv sets up Python and the dependencies
-in `.venv`; later starts are immediate. It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn about the process.
+in `.venv`; later starts are immediate. It opens <http://127.0.0.1:8801> in your browser.
+The interface is in English or Russian (the switch is in the header).
 
-1. Open **System > Setup**, choose Claude or ChatGPT, save your API key,
-   and select a model available to your account.
-2. Press **Create world**, choose your Markdown notes and output folders,
-   and save the world.
-3. In **World**, press **Build world**. Later, use **Update world** after
+1. Open **Settings** (the gear in the header), choose Claude or ChatGPT, save
+   your API key, and select a model available to your account.
+2. On **Worlds**, press **Create world** and choose your Markdown notes folder
+   and a folder for the world's data.
+3. Open the world. **Estimate** shows what an update would send to the model,
+   for free; **Build world** builds it. Later, use **Update world** after
    editing, adding, moving, or deleting notes.
-4. Install your client connection under **System > MCP Setup**, restart
-   the client, and ask it to select your world. See the [MCP guide](world_index/MCP_README.md).
+4. Press **Connect to Claude Desktop**, restart it, and ask it to select your
+   world. See the [MCP guide](world_index/MCP_README.md). ChatGPT desktop and
+   Codex are set up under **Developer > System > MCP Setup**.
+
+**Developer** holds the pipeline step by step (the old dashboard): single
+steps, PDF conversion, the extraction queue, prompts and queries. Its Help
+tab explains them.
 
 Extraction and automatic name grouping use your provider's API and incur
 charges. Selected note content is sent to the extraction provider; extracted
 names are sent to the grouping provider. Grouping uses Sol or Opus separately
-from your extraction model; a manual hand-off is available under **Advanced**. Try a small folder first. An Advanced dry run also makes
+from your extraction model; a manual hand-off is available under **Developer > Advanced**. Try a small folder first. An Advanced dry run also makes
 real model calls.
 
 Keys live in `~/.world_index/api_keys.json`; worlds are registered in

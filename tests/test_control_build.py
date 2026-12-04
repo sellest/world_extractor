@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from extraction_pipeline.control import world_run
+from extraction_pipeline.control.world_run import WorldRun
 from world_index.worlds import WorldPaths
 
 
@@ -100,15 +102,15 @@ class _FakeProcess:
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_world_update_runs_the_cli_command_and_reports_its_result(dashboard, monkeypatch, tmp_path, exit_code):
     app, paths, _ = dashboard
-    monkeypatch.setattr(app, "STATE_DIR", tmp_path / "state")
-    for name in ("WORLD_STATUS", "WORLD_STOP", "WORLD_LOG"):
-        monkeypatch.setattr(app, name, tmp_path / "state" / getattr(app, name).name)
+    monkeypatch.setattr(app, "world_run", WorldRun(tmp_path / "state"))
     monkeypatch.setattr(app, "_world_running", False)
+    monkeypatch.setattr(app, "render_world_screen", Mock())
     monkeypatch.setattr(app, "_world_issue", lambda *_: None)
     monkeypatch.setattr(app, "world_select", Mock(value="Test"))
     monkeypatch.setattr(app, "world_folder_select", Mock(value=["Journal"]))
     monkeypatch.setattr(app, "world_layer_select", Mock(value="account"))
-    for name in ("world_ready_label", "world_status_label", "world_progress", "world_summary_label"):
+    for name in ("world_ready_label", "world_status_label", "world_progress", "world_summary_label",
+                 "ws_status_label", "ws_progress", "ws_summary_label"):
         monkeypatch.setattr(app, name, Mock())
     launched = []
 
@@ -118,7 +120,7 @@ def test_world_update_runs_the_cli_command_and_reports_its_result(dashboard, mon
             kwargs["stdout"].write("error: model unavailable\n")
         return _FakeProcess(exit_code)
 
-    monkeypatch.setattr(app.subprocess, "Popen", popen)
+    monkeypatch.setattr(world_run.subprocess, "Popen", popen)
     asyncio.run(app.do_world_update())
 
     cmd = launched[0]
@@ -129,27 +131,26 @@ def test_world_update_runs_the_cli_command_and_reports_its_result(dashboard, mon
     if exit_code:
         assert "model unavailable" in app.world_status_label.set_text.call_args.args[0]
     else:
-        app.ui.notify.assert_called_with("World updated")
+        app.ui.notify.assert_called_with(app.t("world.updated"))
 
 
 @pytest.mark.parametrize("stage", [0, 2])
 def test_stopping_kills_extraction_but_lets_a_later_step_finish(dashboard, monkeypatch, tmp_path, stage):
     app, _, _ = dashboard
-    monkeypatch.setattr(app, "STATE_DIR", tmp_path)
-    monkeypatch.setattr(app, "WORLD_STOP", tmp_path / "stop")
-    process = _FakeProcess(0)
-    monkeypatch.setattr(app, "_world_process", process)
+    runner = WorldRun(tmp_path)
+    runner.process = process = _FakeProcess(0)
+    monkeypatch.setattr(app, "world_run", runner)
     monkeypatch.setattr(app, "_world_running", True)
     monkeypatch.setattr(app, "_world_stage", stage)
-    for name in ("world_status_label", "world_stop_button"):
+    for name in ("world_status_label", "world_stop_button", "ws_status_label", "ws_stop_button"):
         monkeypatch.setattr(app, name, Mock())
     app.do_world_stop()
     if stage == 0:
         process.terminate.assert_called_once()
-        assert not (tmp_path / "stop").exists()
+        assert not runner.stop_path.exists()
     else:
         process.terminate.assert_not_called()
-        assert (tmp_path / "stop").exists()
+        assert runner.stop_path.exists()
 
 
 def test_alias_check_opt_in_pauses_and_continues_once_settled(dashboard, monkeypatch):
