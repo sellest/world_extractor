@@ -11,9 +11,6 @@ Or directly: python -m extraction_pipeline.control.app
 from __future__ import annotations
 
 import asyncio
-import json
-import subprocess
-import sys
 import time
 import webbrowser
 from pathlib import Path
@@ -25,6 +22,7 @@ from nicegui import app as nicegui_app
 from world_index import update as world_update
 from world_index import worlds as world_registry
 from world_index import query_dispatch as qd
+from world_index import manage
 from extraction_pipeline import alias_merge as am
 from extraction_pipeline import alias_review as ar
 from extraction_pipeline import api_keys
@@ -36,11 +34,15 @@ from extraction_pipeline import merge as merge_mod
 from extraction_pipeline import pdf_convert
 from extraction_pipeline.config import ensure_local_config, load_settings
 from extraction_pipeline.control import finish_note as fn
+from extraction_pipeline.control import i18n
+from extraction_pipeline.control import screens as sc
 from extraction_pipeline.control import mcp_setup as mcps
 from extraction_pipeline.control import model_setup as ms
 from extraction_pipeline.control import readiness
 from extraction_pipeline.control import prompt_store as pstore
 from extraction_pipeline.control.queue_manager import QueueManager, REPO_ROOT
+from extraction_pipeline.control.i18n import t
+from extraction_pipeline.control import world_run as world_run_mod
 from extraction_pipeline.providers import PROVIDERS, ProviderConfigError, list_models, make_client
 from extraction_pipeline import entity_types
 
@@ -66,7 +68,7 @@ UI_SCHEMAS = _ui_schemas(None)
 README_TEXT = """
 ## Get started
 
-1. Open **System > Setup**, choose **Claude** or **ChatGPT**, save an API key,
+1. Open **Settings**, choose **Claude** or **ChatGPT**, save an API key,
    and select your extraction model. API calls are billed to that provider.
    Keys are saved on this computer, outside the project folder.
 2. Press **Create world**, give it a name, and choose your notes folder and
@@ -179,12 +181,12 @@ STATE_DIR = Path(__file__).resolve().parent / "_state"
 
 settings = load_settings(DEFAULT_CONFIG)
 qm = QueueManager(STATE_DIR)
-# "Update world" runs `world_index.cli update` as a child process; these are
-# its extraction progress, stop request and output.
-WORLD_STATUS = STATE_DIR / "world_update_status.json"
-WORLD_STOP = STATE_DIR / "world_update.stop"
-WORLD_LOG = STATE_DIR / "world_update.log"
-_world_process: subprocess.Popen | None = None
+# "Update world" runs `world_index.cli update` as a child process — one at a
+# time, from the World screen or the developer view.
+world_run = world_run_mod.shared(STATE_DIR)
+# The interface language, remembered between runs.
+UI_STATE = STATE_DIR / "ui.json"
+i18n.load(UI_STATE)
 # The name list + prompt built by step 2, held between building the
 # hand-off and saving the model's answer back.
 _ar_handoff: dict | None = None
@@ -396,972 +398,1045 @@ def _path_input(
 # Capped and centered — without this the dashboard just stretches to fill
 # the browser window, which looks absurd on anything above ~1440p.
 with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
-    ui.label("World Pipeline Control").classes("text-2xl font-bold")
     with ui.row().classes("w-full items-center gap-2"):
-        model_badge = ui.badge("Active model: checking...").classes("text-sm")
-        world_badge = ui.badge("Active World: none").classes("text-sm bg-grey-6 text-white")
-        with world_badge:
-            world_badge_tooltip = ui.tooltip("Select a saved world or create one.")
+        i18n.bind(ui.label(), "app.title").classes("text-2xl font-bold")
+        ui.space()
+        i18n.bind(ui.button(icon="public", on_click=lambda: show_screen("worlds")).props("flat"), "nav.worlds")
+        nav_world_button = ui.button(icon="map", on_click=lambda: show_screen("world")).props("flat no-caps")
+        nav_world_button.set_visibility(False)
+        i18n.bind(ui.button(icon="build", on_click=lambda: show_screen("dev")).props("flat"), "nav.dev")
+        language_select = ui.select(
+            i18n.LANGUAGES, value=i18n.current(), on_change=lambda e: i18n.set_language(e.value, UI_STATE),
+        ).props("dense borderless")
+        with ui.button(icon="settings", on_click=lambda: settings_dialog.open()).props("flat round"):
+            i18n.bind(ui.tooltip(), "nav.settings")
 
-    with ui.card().classes("w-full"):
-        with ui.row().classes("w-full items-center gap-2"):
-            world_select = ui.select(
-                [], label="World", on_change=lambda: load_world(),
-            ).classes("grow min-w-40")
-            world_create_button = ui.button("Create world", icon="add", on_click=lambda: do_world_new()).props("flat")
-            world_edit_button = ui.button("Edit world", icon="edit", on_click=lambda: do_world_edit()).props("flat").disable()
-        world_readiness_label = ui.label("Select a world or create one to continue.").classes("text-sm")
+    with ui.dialog() as settings_dialog:
+        with ui.card().classes("w-full max-w-3xl"):
+            i18n.bind(ui.label(), "settings.title").classes("text-xl font-semibold")
+            i18n.bind(ui.label(), "settings.hint").classes("text-sm")
+            ui.label("Extraction and alias checks use this model. Name grouping uses Sol (OpenAI) or Opus (Claude).")
+            current_model_label = ui.label("")
 
-    with ui.dialog().props("persistent") as world_dialog:
-        with ui.card().classes("w-full max-w-2xl"):
-            world_dialog_title = ui.label("Create world").classes("text-xl font-semibold")
-            world_fields = ui.column().classes("w-full")
-            def render_world_fields(name="", vault="", out=""):
-                world_fields.clear()
-                with world_fields:
-                    world_name_input = ui.input("World name", value=name, on_change=lambda: _refresh_readiness()).classes("w-full")
-                    vault_input = _path_input("Notes folder", value=vault, on_pick=lambda: on_vault_picked())
-                    out_input = _path_input("Output folder", value=out, on_pick=lambda: refresh_paths())
-                    vault_input.on_value_change(lambda: _refresh_readiness())
-                    out_input.on_value_change(lambda: _refresh_readiness())
-                    vault_input.on("blur", lambda: on_vault_picked())
-                    out_input.on("blur", lambda: refresh_paths())
-                return world_name_input, vault_input, out_input
-            world_name_input, vault_input, out_input = render_world_fields()
-            world_form_status = ui.label("Give the world a name.").classes("text-sm")
-            ui.label("Saving under a different name creates another saved world.").classes("text-xs")
-            with ui.expansion("Output details").classes("w-full"):
-                paths_markdown = ui.markdown("")
+            # Claude and ChatGPT need a key and bill every call.
+            provider_radio = ui.radio(
+                PROVIDERS, value=settings.provider,
+                on_change=lambda: _render_provider_sections(),
+            ).props("inline")
+
+            # Belongs to the model, not to a run: how many notes are
+            # in flight at once is a property of what's answering.
+            with ui.row().classes("w-full items-center"):
+                concurrency_input = ui.number(
+                    "Notes at once", value=settings.concurrency, min=1, max=32, precision=0,
+                ).classes("grow")
+                ui.button("Save", on_click=lambda: do_save_concurrency())
+            concurrency_hint = ui.label("").classes("text-sm")
+
+            with ui.column().classes("w-full gap-2"):
+                api_key_status = ui.label("")
+                # Only names are ever shown: the keys themselves stay
+                # write-only, so a screenshot or a screen share of this
+                # page can't leak one.
+                with ui.row().classes("w-full items-center flex-nowrap"):
+                    api_key_select = ui.select(
+                        [], label="Key in use", on_change=lambda: do_select_key(),
+                    ).classes("grow")
+                    ui.button("Forget", on_click=lambda: do_forget_key()).props("flat") \
+                        .tooltip("Delete the selected key from this computer")
+                with ui.row().classes("w-full items-center flex-nowrap"):
+                    api_key_name_input = ui.input(
+                        "Name for this key", placeholder="personal, work, ...",
+                    ).classes("w-1/3")
+                    api_key_input = ui.input(
+                        "Paste a new key", password=True, password_toggle_button=True,
+                    ).classes("grow")
+                    ui.button("Save key", on_click=lambda: do_save_key())
+                with ui.row().classes("w-full items-center flex-nowrap"):
+                    api_model_select = ui.select([], label="Models this key can use").classes("grow")
+                    ui.button("Refresh", on_click=lambda: do_load_models()).props("flat")
+                    ui.button("Use this", on_click=lambda: use_api_model())
+                ui.label(
+                    "Every call is billed to this key. Switching model also re-extracts every "
+                    "note on its next run, since cached results are kept per model — try a dry "
+                    "run on one small folder first."
+                ).classes("text-sm text-orange")
             with ui.row().classes("w-full justify-end"):
-                ui.button("Cancel", on_click=lambda: do_world_cancel()).props("flat")
-                world_save_button = ui.button("Save world", on_click=lambda: do_world_save()).disable()
+                i18n.bind(ui.button(on_click=lambda: settings_dialog.close()).props("flat"), "settings.close")
 
+    with ui.dialog() as create_dialog, ui.card().classes("w-full max-w-2xl"):
+        i18n.bind(ui.label(), "worlds.create").classes("text-xl font-semibold")
+        create_name_input = i18n.bind(ui.input(), "create.name", "label").classes("w-full")
+        create_notes_input = i18n.bind(_path_input(""), "create.notes", "label")
+        create_out_input = i18n.bind(_path_input(""), "create.out", "label")
+        create_status_label = ui.label("").classes("text-sm text-negative")
+        with ui.row().classes("w-full justify-end"):
+            i18n.bind(ui.button(on_click=lambda: create_dialog.close()).props("flat"), "create.cancel")
+            i18n.bind(ui.button(on_click=lambda: do_create_world()), "create.save")
 
-    with ui.tabs().classes("w-full") as tabs:
-        world_tab = ui.tab("World")
-        advanced_tab = ui.tab("Advanced")
-        system_tab = ui.tab("System")
-        readme_tab = ui.tab("Help")
+    with ui.tab_panels(value="worlds").classes("w-full") as screen_panels:
+        # ---------------- Worlds screen ----------------
+        with ui.tab_panel("worlds"):
+            with ui.row().classes("w-full items-center"):
+                i18n.bind(ui.label(), "worlds.title").classes("text-xl font-semibold")
+                ui.space()
+                i18n.bind(ui.button(icon="add", on_click=lambda: open_create_dialog()), "worlds.create")
+            world_cards = ui.column().classes("w-full gap-2")
 
-    with ui.tab_panels(tabs, value=world_tab).classes("w-full"):
-        with ui.tab_panel(world_tab):
+        # ---------------- World screen ----------------
+        with ui.tab_panel("world"):
+            ws_none_label = i18n.bind(ui.label(), "world.none")
+            with ui.column().classes("w-full gap-4") as ws_body:
+                with ui.card().classes("w-full"):
+                    ws_title = ui.label("").classes("text-xl font-semibold")
+                    ws_info = ui.column().classes("gap-0")
+                with ui.card().classes("w-full"):
+                    ws_folders = i18n.bind(ui.select([], multiple=True), "world.folders", "label") \
+                        .classes("w-full").props("use-chips")
+                    i18n.bind(ui.label(), "world.folders_hint").classes("text-xs")
+                    ws_layer = i18n.bind(ui.select(layers.select_options(extractable_only=True), value=layers.CANON),
+                                         "world.layer", "label").classes("w-full")
+                    with ui.row().classes("items-center"):
+                        ws_estimate_button = i18n.bind(
+                            ui.button(icon="calculate", on_click=lambda: do_world_estimate()).props("outline"),
+                            "world.estimate")
+                        ws_update_button = ui.button(icon="public", on_click=lambda: do_world_update(from_screen=True))
+                        ws_stop_button = ui.button(on_click=lambda: do_world_stop()).props("flat")
+                    ws_estimate_label = ui.label("").classes("text-sm")
+                    ws_ready_label = ui.label("").classes("text-sm")
+                    ws_status_label = ui.label("")
+                    ws_progress = ui.linear_progress(value=0, show_value=False).classes("w-full")
+                    ws_summary_label = ui.label("").classes("text-sm whitespace-pre-line")
+                with ui.card().classes("w-full"):
+                    ws_corrections_label = ui.label("")
+                    ws_orphaned = ui.column().classes("gap-0")
+                    with ui.row().classes("items-center"):
+                        ws_connect_button = i18n.bind(
+                            ui.button(icon="link", on_click=lambda: do_connect()).props("outline"), "world.connect")
+                        ws_connect_label = ui.label("").classes("text-sm")
+
+        # ---------------- Developer mode: the pipeline step by step ----------------
+        with ui.tab_panel("dev"):
+            with ui.row().classes("w-full items-center gap-2"):
+                model_badge = ui.badge("Active model: checking...").classes("text-sm")
+                world_badge = ui.badge("Active World: none").classes("text-sm bg-grey-6 text-white")
+                with world_badge:
+                    world_badge_tooltip = ui.tooltip("Select a saved world or create one.")
+
             with ui.card().classes("w-full"):
-                world_action_heading = ui.label("Build your world").classes("text-lg font-semibold")
-                world_description = ui.label("Turn your notes into a world Claude and ChatGPT can explore.")
-                world_notes_label = ui.label("").classes("text-sm break-all")
-                world_folder_select = ui.select([], label="Notes to include", multiple=True).classes("w-full").props("use-chips")
-                ui.label("Leave empty to include all notes. Unchanged work is reused when extraction settings match.").classes("text-xs")
-                world_layer_select = ui.select(layers.select_options(extractable_only=True), label="These notes are", value=layers.CANON).classes("w-full")
-                world_model_label = ui.label("").classes("text-sm")
-                world_ready_label = ui.label("Select a world or create one to continue.").classes("text-sm")
-                with ui.row().classes("items-center"):
-                    world_update_button = ui.button("Build world", icon="public", on_click=lambda: do_world_update()).disable()
-                    world_stop_button = ui.button("Stop", on_click=lambda: do_world_stop()).props("flat").set_visibility(False)
-                ui.label("PDF conversion, extraction estimates, and individual stages are available in Advanced.").classes("text-xs")
-            with ui.card().classes("w-full"):
-                ui.label("World progress").classes("text-lg font-semibold")
-                world_status_label = ui.label("No update started.")
-                world_progress = ui.linear_progress(value=0).classes("w-full")
-                world_summary_label = ui.label("").classes("text-sm whitespace-pre-line")
-                world_last_update_label = ui.label("").classes("text-xs")
+                with ui.row().classes("w-full items-center gap-2"):
+                    world_select = ui.select(
+                        [], label="World", on_change=lambda: load_world(),
+                    ).classes("grow min-w-40")
+                    world_create_button = ui.button("Create world", icon="add", on_click=lambda: do_world_new()).props("flat")
+                    world_edit_button = ui.button("Edit world", icon="edit", on_click=lambda: do_world_edit()).props("flat").disable()
+                world_readiness_label = ui.label("Select a world or create one to continue.").classes("text-sm")
 
-        with ui.tab_panel(advanced_tab):
-            with ui.tabs().classes("w-full") as advanced_tabs:
-                extraction_tab = ui.tab("Extraction")
-                build_tab = ui.tab("Build Database")
-            with ui.tab_panels(advanced_tabs, value=extraction_tab).classes("w-full"):
-                # ---------------- Extraction tab ----------------
-                with ui.tab_panel(extraction_tab):
+            with ui.dialog().props("persistent") as world_dialog:
+                with ui.card().classes("w-full max-w-2xl"):
+                    world_dialog_title = ui.label("Create world").classes("text-xl font-semibold")
+                    world_fields = ui.column().classes("w-full")
+                    def render_world_fields(name="", vault="", out=""):
+                        world_fields.clear()
+                        with world_fields:
+                            world_name_input = ui.input("World name", value=name, on_change=lambda: _refresh_readiness()).classes("w-full")
+                            vault_input = _path_input("Notes folder", value=vault, on_pick=lambda: on_vault_picked())
+                            out_input = _path_input("Output folder", value=out, on_pick=lambda: refresh_paths())
+                            vault_input.on_value_change(lambda: _refresh_readiness())
+                            out_input.on_value_change(lambda: _refresh_readiness())
+                            vault_input.on("blur", lambda: on_vault_picked())
+                            out_input.on("blur", lambda: refresh_paths())
+                        return world_name_input, vault_input, out_input
+                    world_name_input, vault_input, out_input = render_world_fields()
+                    world_form_status = ui.label("Give the world a name.").classes("text-sm")
+                    ui.label("Saving under a different name creates another saved world.").classes("text-xs")
+                    with ui.expansion("Output details").classes("w-full"):
+                        paths_markdown = ui.markdown("")
+                    with ui.row().classes("w-full justify-end"):
+                        ui.button("Cancel", on_click=lambda: do_world_cancel()).props("flat")
+                        world_save_button = ui.button("Save world", on_click=lambda: do_world_save()).disable()
+
+
+            with ui.tabs().classes("w-full") as tabs:
+                world_tab = ui.tab("World")
+                advanced_tab = ui.tab("Advanced")
+                system_tab = ui.tab("System")
+                readme_tab = ui.tab("Help")
+
+            with ui.tab_panels(tabs, value=world_tab).classes("w-full"):
+                with ui.tab_panel(world_tab):
                     with ui.card().classes("w-full"):
-                        ui.label("Add a job to the queue").classes("text-lg font-semibold")
-                        extraction_target_label = ui.label("")
-
-                        # A PDF is not a second kind of input to the extractor — it is
-                        # converted to notes first, and the extractor only ever reads
-                        # notes. That keeps chunking, heading paths, quote
-                        # verification and note_context working unchanged, and leaves
-                        # the converted text on disk where you can check what the
-                        # model actually read.
-                        source_type = ui.radio(
-                            {"notes": "Notes folder (.md)", "pdf": "PDF sourcebook"},
-                            value="notes", on_change=lambda: refresh_source_type(),
-                        ).props("inline")
-
-                        # Which PDF was last converted, and to where. Extraction is
-                        # blocked until this matches the PDF currently selected —
-                        # there is nothing for a run to read otherwise.
-                        pdf_state: dict[str, str | None] = {"pdf": None, "folder": None}
-
-                        with ui.card().classes("w-full bg-blue-50") as pdf_card:
-                            ui.label("Step 1 — convert the PDF to notes").classes("font-semibold")
-                            ui.label(
-                                "Writes one note per chapter into a folder inside the vault above, "
-                                "then extraction runs over those notes like any others."
-                            ).classes("text-sm")
-                            pdf_input = _path_input(
-                                "PDF file", mode="file", filetypes=[("PDF", "*.pdf")],
-                                on_pick=lambda: on_pdf_picked(),
-                            )
-                            pdf_title_input = ui.input("Book title — names the folder and tags every fact") \
-                                .classes("w-full")
-                            pdf_pages_row = ui.row().classes("w-full gap-2 flex-nowrap")
-                            with pdf_pages_row:
-                                pdf_first = ui.number("First page", value=1, format="%d").classes("grow")
-                                pdf_last = ui.number("Last page (blank = to the end)", value=None,
-                                                     format="%d").classes("grow")
-                                pdf_offset = ui.number("Page-number offset", value=0, format="%d") \
-                                    .classes("grow").tooltip(
-                                        "Added to the PDF page number to get the number printed in the "
-                                        "book, which differs when there is front matter")
-                            pdf_status = ui.label("").classes("text-sm")
-                            ui.button("Convert to Markdown", icon="picture_as_pdf",
-                                      on_click=lambda: do_pdf_convert())
-                        # use-chips: without it, a multi-select gives no visible feedback at all
-                        # when you click an option — the value updates but nothing on screen
-                        # shows what's selected.
-                        folder_select = ui.select(_vault_folders(_as_path(vault_input.value)), label="Vault folders (--only)", multiple=True) \
-                            .classes("w-full").props("use-chips")
-                        # What this run is extracting. It lands on every fact these
-                        # notes produce, and this is the only place the distinction
-                        # is made — nothing downstream can tell canon from account
-                        # once the run is over.
-                        layer_select = ui.select(
-                            layers.select_options(extractable_only=True),
-                            label="These notes are", value=layers.CANON,
-                        ).classes("w-full")
-                        schema_select = ui.select(
-                            UI_SCHEMAS, label="Schemas (default: all available)", multiple=True,
-                        ).classes("w-full").props("use-chips")
-                        dry_run_result = ui.label("")
-
-                        def refresh_extraction_target():
-                            """Where the next queued job will write. Separate from
-                            refresh_folder_options because editing the OUTPUT folder has
-                            to update this line without re-scanning the vault — that
-                            rescan clears whatever folders are currently selected."""
-                            p = _paths(notify=False)
-                            extraction_target_label.set_text(
-                                f"Extracting into {p.process}" if p else
-                                "Set the world's folders at the top of the page."
-                            )
-                            _refresh_readiness()
-
-                        def refresh_folder_options():
-                            """Re-scans whatever vault path is currently typed in — the
-                            folder list is only ever as current as the last time this ran."""
-                            folder_select.set_options(_vault_folders(_as_path(vault_input.value)), value=[])
-                            world_folder_select.set_options(_vault_folders(_as_path(vault_input.value)), value=[])
-                            refresh_extraction_target()
-
-                        # Registered here rather than next to the fields: both
-                        # handlers need refresh_folder_options, which needs the
-                        # folder_select defined just above. Wrapped in lambdas
-                        # because both are defined further down the module.
-
-                        def _run_dry_run(vault: str, out: str, globs: list[str] | None, schemas: list[str] | None) -> dict:
-                            from extraction_pipeline.runner import dry_run
-                            s = load_settings(DEFAULT_CONFIG, vault_path=Path(vault), output_path=Path(out))
-                            client = make_client(s)
-                            return dry_run(s, client, schemas=schemas, only_glob=globs)
-
-                        def _extraction_paths() -> world_registry.WorldPaths | None:
-                            p = _paths()
-                            if p is None:
-                                return None
-                            if not p.vault.is_dir():
-                                ui.notify(f"{p.vault} is not a folder", type="warning")
-                                return None
-                            return p
-
-                        def refresh_source_type(update_readiness: bool = True) -> None:
-                            """Show the conversion step only for a PDF, and move the layer
-                            with it: a published sourcebook is almost never the GM's own
-                            notes, and a notes folder almost never reference material."""
-                            is_pdf = source_type.value == "pdf"
-                            pdf_card.set_visibility(is_pdf)
-                            if is_pdf and layer_select.value == layers.CANON:
-                                layer_select.set_value(layers.REFERENCE)
-                            elif not is_pdf and layer_select.value == layers.REFERENCE:
-                                layer_select.set_value(layers.CANON)
-                            if update_readiness:
-                                _refresh_readiness()
-
-                        def _pdf_ready() -> bool:
-                            """Whether the PDF currently selected has been converted.
-
-                            The required step: a run reads notes, so until the book is
-                            converted there is literally nothing for it to read. Checked
-                            against the current path, not just "a conversion happened",
-                            so switching books cannot silently extract the previous one.
-                            """
-                            if source_type.value != "pdf":
-                                return True
-                            if pdf_state["folder"] and pdf_state["pdf"] == pdf_input.value:
-                                return True
-                            ui.notify("Convert the PDF to notes first — step 1 above",
-                                      type="warning")
-                            return False
-
-                        def on_pdf_picked() -> None:
-                            """Picking a different PDF invalidates the previous conversion,
-                            so the queue gate asks for it again rather than extracting the
-                            book that happens to still be on disk."""
-                            picked = _as_path(pdf_input.value)
-                            if picked and not pdf_title_input.value.strip():
-                                pdf_title_input.value = picked.stem
-                            if pdf_state["pdf"] != pdf_input.value:
-                                pdf_state.update(pdf=None, folder=None)
-                                pdf_status.set_text("")
-                            _refresh_readiness()
-
-                        async def do_pdf_convert() -> None:
-                            vault = _as_path(vault_input.value)
-                            if vault is None or not vault.is_dir():
-                                ui.notify("Set a vault folder first — the notes go inside it",
-                                          type="warning")
-                                return
-                            pdf = _as_path(pdf_input.value)
-                            if pdf is None or not pdf.is_file():
-                                ui.notify("Pick a PDF file", type="warning")
-                                return
-                            title = (pdf_title_input.value or pdf.stem).strip()
-                            out_dir = vault / title
-                            pdf_status.set_text(f"converting {pdf.name} — this takes a few seconds...")
-                            try:
-                                # Blocking and CPU-bound over a whole book; inline it and
-                                # the dashboard's websocket drops while it runs.
-                                chapters = await run.io_bound(
-                                    pdf_convert.convert, pdf, out_dir, book_title=title,
-                                    first_page=int(pdf_first.value or 1),
-                                    last_page=int(pdf_last.value) if pdf_last.value else None,
-                                    page_offset=int(pdf_offset.value or 0),
-                                )
-                            except Exception as e:  # a bad PDF should not take the page down
-                                pdf_status.set_text(f"conversion failed: {e}")
-                                ui.notify("conversion failed", type="negative")
-                                return
-                            characters = sum(len(c.markdown) for c in chapters)
-                            pdf_state.update(pdf=pdf_input.value, folder=str(out_dir))
-                            pdf_status.set_text(
-                                f"{len(chapters)} note(s), {characters:,} characters → {out_dir}")
-                            # The book is now an ordinary vault folder; select it so the
-                            # run is scoped to it rather than the whole vault.
-                            folder_select.set_options(_vault_folders(vault), value=[title])
-                            _refresh_readiness()
-                            ui.notify(f"converted {len(chapters)} chapter(s)")
-
-                        async def do_dry_run():
-                            p = _extraction_paths()
-                            if p is None:
-                                return
-                            if not _pdf_ready():
-                                return
-                            globs = [f"{f}/*" for f in folder_select.value] or None
-                            schemas = schema_select.value or _ui_schemas(p)
-                            provider = PROVIDERS.get(settings.provider, settings.provider)
-                            dry_run_result.set_text(f"running dry-run against {provider} ({settings.model})...")
-                            # A real dry-run makes a few real, multi-second model calls — never
-                            # run that inline on the event loop (it would freeze the whole
-                            # dashboard, including the websocket keeping the page connected).
-                            # On a paid API those sample calls are billed too.
-                            try:
-                                result = await run.io_bound(_run_dry_run, str(p.vault), str(p.root), globs, schemas)
-                            except ProviderConfigError as e:
-                                dry_run_result.set_text(f"can't dry-run: {e}")
-                                return
-                            dry_run_result.set_text(
-                                f"{result['files']} files, {result['projected_calls']} calls, "
-                                f"~{result['estimated_total_seconds'] / 60:.1f} min estimated"
-                            )
-                            do_dry_run.last_estimate = result
-
-                        do_dry_run.last_estimate = None
-
-                        async def add_to_queue():
-                            if _world_running:
-                                return
-                            p = _extraction_paths()
-                            if p is None:
-                                return
-                            if not _pdf_ready():
-                                return
-                            globs = [f"{f}/*" for f in folder_select.value] or ["*"]
-                            schemas = schema_select.value or _ui_schemas(p)
-                            world_update.invalidate(p)
-                            qm.add_job(str(p.vault), str(p.root), globs, schemas,
-                                       dry_run_estimate=do_dry_run.last_estimate, layer=layer_select.value)
-                            do_dry_run.last_estimate = None
-                            dry_run_result.set_text("")
-                            folder_select.set_value([])
-                            schema_select.set_value([])
-                            await refresh()
-
-                        with ui.row():
-                            dry_run_button = ui.button("Dry run", on_click=do_dry_run).disable()
-                            add_queue_button = ui.button("Add to queue", on_click=add_to_queue).disable()
-
-                        # Notes are the default source, so the conversion step starts
-                        # hidden rather than flashing on the first render.
-                        refresh_source_type(update_readiness=False)
-
+                        world_action_heading = ui.label("Build your world").classes("text-lg font-semibold")
+                        world_description = ui.label("Turn your notes into a world Claude and ChatGPT can explore.")
+                        world_notes_label = ui.label("").classes("text-sm break-all")
+                        world_folder_select = ui.select([], label="Notes to include", multiple=True).classes("w-full").props("use-chips")
+                        ui.label("Leave empty to include all notes. Unchanged work is reused when extraction settings match.").classes("text-xs")
+                        world_layer_select = ui.select(layers.select_options(extractable_only=True), label="These notes are", value=layers.CANON).classes("w-full")
+                        world_model_label = ui.label("").classes("text-sm")
+                        world_ready_label = ui.label("Select a world or create one to continue.").classes("text-sm")
+                        with ui.row().classes("items-center"):
+                            world_update_button = ui.button("Build world", icon="public", on_click=lambda: do_world_update()).disable()
+                            world_stop_button = ui.button("Stop", on_click=lambda: do_world_stop()).props("flat").set_visibility(False)
+                        ui.label("PDF conversion, extraction estimates, and individual stages are available in Advanced.").classes("text-xs")
                     with ui.card().classes("w-full"):
-                        ui.label("Active run").classes("text-lg font-semibold")
-                        # One labelled row per fact rather than one long sentence: this
-                        # is the card you stare at for hours during a big scan, and the
-                        # numbers in it change at different rates.
-                        active_label = ui.label("idle")
-                        active_rows = ui.column().classes("gap-0")
-                        active_progress = ui.linear_progress(value=0).classes("w-full")
-                        async def on_stop():
-                            qm.stop_active()
-                            await refresh()
+                        ui.label("World progress").classes("text-lg font-semibold")
+                        world_status_label = ui.label("No update started.")
+                        world_progress = ui.linear_progress(value=0).classes("w-full")
+                        world_summary_label = ui.label("").classes("text-sm whitespace-pre-line")
+                        world_last_update_label = ui.label("").classes("text-xs")
 
-                        async def on_resume():
-                            if _world_running:
-                                return
-                            qm.resume_queue()
-                            await refresh()
-
-                        with ui.row():
-                            stop_button = ui.button("Stop", on_click=on_stop)
-                            resume_button = ui.button("Resume queue", on_click=on_resume)
-
-                    with ui.card().classes("w-full"):
-                        ui.label("Queue").classes("text-lg font-semibold")
-                        queue_container = ui.column().classes("w-full")
-
-                    # Collapsed: it grows without bound and is the one thing here
-                    # you read only when something looks wrong.
-                    with ui.card().classes("w-full"):
-                        with ui.expansion("History").classes("w-full"):
-                            history_container = ui.column().classes("w-full")
-
-                # ---------------- Build Database tab ----------------
-                # Everything between "the notes have been extracted" and "the
-                # database is current", in the order it has to happen. Alias review
-                # used to be its own tab, which hid the fact that it only works on
-                # merged output and has to happen before Combine.
-                with ui.tab_panel(build_tab):
-                    with ui.card().classes("w-full"):
-                        ui.label("Build Database").classes("text-lg font-semibold")
-                        ui.label(
-                            "Turns what Extraction produced into the world database: merge the "
-                            "per-chunk files, settle which names mean the same thing, fold them "
-                            "together, and rebuild world.db — all inside the world's output folder."
-                        )
-                        fn_schema_select = ui.select(
-                            UI_SCHEMAS, label="Schemas to merge (default: all available)", multiple=True,
-                        ).classes("w-full").props("use-chips")
-
-                    with ui.card().classes("w-full"):
-                        ui.label("Run all steps").classes("font-semibold")
-                        ui.label(
-                            "Runs merge, name grouping, combine and rebuild in order. Name grouping uses "
-                            "Sol with an OpenAI key or Opus with a Claude key, billed to that key. Existing "
-                            "groups are reused when they cover all names. Without an API key, complete "
-                            "the manual hand-off in step 2 first. Enable the optional alias check to "
-                            "review matches against the existing database."
-                        ).classes("text-sm")
-                        fn_all_alias_check = ui.checkbox("Run alias check", value=False)
-                        fn_all_status = ui.label("Select a world or create one to continue.")
-                        fn_all_progress = ui.linear_progress(value=0).classes("w-full")
-                        ui.label("Progress counts stages and work items, not estimated time.").classes("text-xs")
-                        fn_all_button = ui.button("Run all steps", on_click=lambda: do_run_all()).disable()
-
-                    with ui.card().classes("w-full"):
-                        ui.label("1. Merge").classes("font-semibold")
-                        ui.label(
-                            "Extraction writes one file per note per chunk. Merge folds those back "
-                            "into one file per note under process/merged/ — everything below reads "
-                            "that, so this always runs first."
-                        ).classes("text-sm")
-                        fn_merge_status = ui.label("")
-                        fn_merge_button = ui.button("Run merge", on_click=lambda: do_merge()).disable()
-
-                    with ui.card().classes("w-full"):
-                        ui.label("2. Alias review").classes("font-semibold")
-                        ui.label(
-                            "Decides which of the names in the merged notes are the same character or "
-                            "place (a full name, a nickname, a title). With an API key, Run all steps "
-                            "does this automatically using Sol (OpenAI) or Opus (Claude). You can also "
-                            "run it here. Without an API key, copy the hand-off into Claude or ChatGPT "
-                            "and paste the answer back. Previous groups are backed up when regenerated."
-                        ).classes("text-sm")
-                        ar_status_label = ui.label("")
-                        ar_auto_button = ui.button("Group names automatically", on_click=lambda: do_auto_alias_review()).disable()
-                        ar_manual_button = ui.button("Build the hand-off", on_click=lambda: do_alias_review()).disable()
-                    ar_handoff_column = ui.column().classes("w-full gap-4")
-
-                    with ui.card().classes("w-full"):
-                        ui.label("3. Alias check (optional)").classes("font-semibold")
-                        ui.label(
-                            "For a world that already has a database: checks the names in the merged "
-                            "notes against the ones already in it, so a name you've written before "
-                            "doesn't become a second entity. It proposes matches and you confirm or "
-                            "reject each one. Nothing to do on a first build — there's no database to "
-                            "compare against yet."
-                        ).classes("text-sm")
-                        fn_check_status = ui.label("")
-                        fn_check_button = ui.button("Collect names & check", on_click=lambda: do_alias_check()).disable()
-                    fn_alias_review_column = ui.column().classes("w-full gap-4")
-
-                    with ui.card().classes("w-full"):
-                        ui.label("4. Combine").classes("font-semibold")
-                        ui.label(
-                            "Applies the name groups: every variant of one name becomes a single entity "
-                            "carrying all its facts, written to result/ as one file per schema."
-                        ).classes("text-sm")
-                        fn_combine_status = ui.label("")
-                        fn_combine_button = ui.button("Run combine", on_click=lambda: do_combine()).disable()
-
-                    with ui.card().classes("w-full"):
-                        ui.label("5. Rebuild world.db").classes("font-semibold")
-                        ui.label(
-                            "Rebuilds the database from scratch out of result/, keeping the previous copy "
-                            "in backup/. This is the file the Claude desktop app answers from."
-                        ).classes("text-sm")
-                        with ui.expansion("Advanced — build from more than one result folder").classes("w-full"):
-                            ui.label(
-                                "Other result/ folders to fold into the same database: a body of notes "
-                                "extracted elsewhere, or an earlier pass still living in its own folder. "
-                                "One per line, as PATH or PATH=account — canon is the default. The same "
-                                "name in two folders is one entity, with each fact keeping its own layer. "
-                                "Saved with the world, so later rebuilds include them without asking."
-                            ).classes("text-sm")
-                            fn_sources_input = ui.textarea(
-                                placeholder="D:\\...\\Player_Journal\\result=account",
-                                on_change=lambda: refresh_paths(),
-                            ).classes("w-full").props("autogrow")
-                        fn_build_status = ui.label("")
-                        fn_build_button = ui.button("Rebuild world.db", on_click=lambda: do_build_db()).disable()
-
-                    def do_alias_review():
-                        """Step 2: build the copy-paste hand-off for a frontier model.
-
-                        A sync click handler: an exception here would be swallowed
-                        server-side and the button would look inert, so every failure
-                        has to become visible text instead."""
-                        global _ar_handoff
-                        ar_handoff_column.clear()
-                        p = _paths()
-                        if p is None:
-                            ar_status_label.set_text("Set the world's two folders at the top of the page first.")
-                            return
-                        groups_path = p.name_groups
-                        root = p.merged
-                        if not root.is_dir():
-                            ar_status_label.set_text(f"{root} doesn't exist yet — run step 1 (Merge) first.")
-                            return
-
-                        try:
-                            _ar_handoff = ar.build_handoff(root, settings.prompts_dir, _reference_fields(p))
-                        except Exception as e:
-                            _ar_handoff = None
-                            ar_status_label.set_text(f"Could not build the hand-off: {type(e).__name__}: {e}")
-                            return
-
-                        if not _ar_handoff["names"]:
-                            ar_status_label.set_text(
-                                f"No names found under {root} — it has no merged output yet. Run step 1 (Merge) first."
-                            )
-                            return
-
-                        overwrite = "REPLACE" if groups_path.exists() else "be saved to"
-                        ar_status_label.set_text(
-                            f"{len(_ar_handoff['names'])} distinct name(s) found under {root} — "
-                            f"saving will {overwrite} {groups_path}"
-                        )
-
-                        with ar_handoff_column:
+                with ui.tab_panel(advanced_tab):
+                    with ui.tabs().classes("w-full") as advanced_tabs:
+                        extraction_tab = ui.tab("Extraction")
+                        build_tab = ui.tab("Build Database")
+                    with ui.tab_panels(advanced_tabs, value=extraction_tab).classes("w-full"):
+                        # ---------------- Extraction tab ----------------
+                        with ui.tab_panel(extraction_tab):
                             with ui.card().classes("w-full"):
-                                ui.label("Copy this into a frontier model chat (Claude, ChatGPT):").classes("font-semibold")
-                                ui.textarea(value=_ar_handoff["prompt"]).classes("w-full").props("readonly rows=14")
+                                ui.label("Add a job to the queue").classes("text-lg font-semibold")
+                                extraction_target_label = ui.label("")
 
-                            with ui.card().classes("w-full"):
-                                ui.label("Paste the model's JSON response back here:").classes("font-semibold")
-                                ar_paste_input = ui.textarea(label="Pasted JSON result").classes("w-full").props("rows=14")
-                                ar_source_input = ui.input("Which model did you use? (recorded alongside the result)")
-                                ar_result_label = ui.label("")
+                                # A PDF is not a second kind of input to the extractor — it is
+                                # converted to notes first, and the extractor only ever reads
+                                # notes. That keeps chunking, heading paths, quote
+                                # verification and note_context working unchanged, and leaves
+                                # the converted text on disk where you can check what the
+                                # model actually read.
+                                source_type = ui.radio(
+                                    {"notes": "Notes folder (.md)", "pdf": "PDF sourcebook"},
+                                    value="notes", on_change=lambda: refresh_source_type(),
+                                ).props("inline")
 
-                                def ar_save():
+                                # Which PDF was last converted, and to where. Extraction is
+                                # blocked until this matches the PDF currently selected —
+                                # there is nothing for a run to read otherwise.
+                                pdf_state: dict[str, str | None] = {"pdf": None, "folder": None}
+
+                                with ui.card().classes("w-full bg-blue-50") as pdf_card:
+                                    ui.label("Step 1 — convert the PDF to notes").classes("font-semibold")
+                                    ui.label(
+                                        "Writes one note per chapter into a folder inside the vault above, "
+                                        "then extraction runs over those notes like any others."
+                                    ).classes("text-sm")
+                                    pdf_input = _path_input(
+                                        "PDF file", mode="file", filetypes=[("PDF", "*.pdf")],
+                                        on_pick=lambda: on_pdf_picked(),
+                                    )
+                                    pdf_title_input = ui.input("Book title — names the folder and tags every fact") \
+                                        .classes("w-full")
+                                    pdf_pages_row = ui.row().classes("w-full gap-2 flex-nowrap")
+                                    with pdf_pages_row:
+                                        pdf_first = ui.number("First page", value=1, format="%d").classes("grow")
+                                        pdf_last = ui.number("Last page (blank = to the end)", value=None,
+                                                             format="%d").classes("grow")
+                                        pdf_offset = ui.number("Page-number offset", value=0, format="%d") \
+                                            .classes("grow").tooltip(
+                                                "Added to the PDF page number to get the number printed in the "
+                                                "book, which differs when there is front matter")
+                                    pdf_status = ui.label("").classes("text-sm")
+                                    ui.button("Convert to Markdown", icon="picture_as_pdf",
+                                              on_click=lambda: do_pdf_convert())
+                                # use-chips: without it, a multi-select gives no visible feedback at all
+                                # when you click an option — the value updates but nothing on screen
+                                # shows what's selected.
+                                folder_select = ui.select(_vault_folders(_as_path(vault_input.value)), label="Vault folders (--only)", multiple=True) \
+                                    .classes("w-full").props("use-chips")
+                                # What this run is extracting. It lands on every fact these
+                                # notes produce, and this is the only place the distinction
+                                # is made — nothing downstream can tell canon from account
+                                # once the run is over.
+                                layer_select = ui.select(
+                                    layers.select_options(extractable_only=True),
+                                    label="These notes are", value=layers.CANON,
+                                ).classes("w-full")
+                                schema_select = ui.select(
+                                    UI_SCHEMAS, label="Schemas (default: all available)", multiple=True,
+                                ).classes("w-full").props("use-chips")
+                                dry_run_result = ui.label("")
+
+                                def refresh_extraction_target():
+                                    """Where the next queued job will write. Separate from
+                                    refresh_folder_options because editing the OUTPUT folder has
+                                    to update this line without re-scanning the vault — that
+                                    rescan clears whatever folders are currently selected."""
+                                    p = _paths(notify=False)
+                                    extraction_target_label.set_text(
+                                        f"Extracting into {p.process}" if p else
+                                        "Set the world's folders at the top of the page."
+                                    )
+                                    _refresh_readiness()
+
+                                def refresh_folder_options():
+                                    """Re-scans whatever vault path is currently typed in — the
+                                    folder list is only ever as current as the last time this ran."""
+                                    folder_select.set_options(_vault_folders(_as_path(vault_input.value)), value=[])
+                                    world_folder_select.set_options(_vault_folders(_as_path(vault_input.value)), value=[])
+                                    refresh_extraction_target()
+
+                                # Registered here rather than next to the fields: both
+                                # handlers need refresh_folder_options, which needs the
+                                # folder_select defined just above. Wrapped in lambdas
+                                # because both are defined further down the module.
+
+                                def _run_dry_run(vault: str, out: str, globs: list[str] | None, schemas: list[str] | None) -> dict:
+                                    from extraction_pipeline.runner import dry_run
+                                    s = load_settings(DEFAULT_CONFIG, vault_path=Path(vault), output_path=Path(out))
+                                    client = make_client(s)
+                                    return dry_run(s, client, schemas=schemas, only_glob=globs)
+
+                                def _extraction_paths() -> world_registry.WorldPaths | None:
+                                    p = _paths()
+                                    if p is None:
+                                        return None
+                                    if not p.vault.is_dir():
+                                        ui.notify(f"{p.vault} is not a folder", type="warning")
+                                        return None
+                                    return p
+
+                                def refresh_source_type(update_readiness: bool = True) -> None:
+                                    """Show the conversion step only for a PDF, and move the layer
+                                    with it: a published sourcebook is almost never the GM's own
+                                    notes, and a notes folder almost never reference material."""
+                                    is_pdf = source_type.value == "pdf"
+                                    pdf_card.set_visibility(is_pdf)
+                                    if is_pdf and layer_select.value == layers.CANON:
+                                        layer_select.set_value(layers.REFERENCE)
+                                    elif not is_pdf and layer_select.value == layers.REFERENCE:
+                                        layer_select.set_value(layers.CANON)
+                                    if update_readiness:
+                                        _refresh_readiness()
+
+                                def _pdf_ready() -> bool:
+                                    """Whether the PDF currently selected has been converted.
+
+                                    The required step: a run reads notes, so until the book is
+                                    converted there is literally nothing for it to read. Checked
+                                    against the current path, not just "a conversion happened",
+                                    so switching books cannot silently extract the previous one.
+                                    """
+                                    if source_type.value != "pdf":
+                                        return True
+                                    if pdf_state["folder"] and pdf_state["pdf"] == pdf_input.value:
+                                        return True
+                                    ui.notify("Convert the PDF to notes first — step 1 above",
+                                              type="warning")
+                                    return False
+
+                                def on_pdf_picked() -> None:
+                                    """Picking a different PDF invalidates the previous conversion,
+                                    so the queue gate asks for it again rather than extracting the
+                                    book that happens to still be on disk."""
+                                    picked = _as_path(pdf_input.value)
+                                    if picked and not pdf_title_input.value.strip():
+                                        pdf_title_input.value = picked.stem
+                                    if pdf_state["pdf"] != pdf_input.value:
+                                        pdf_state.update(pdf=None, folder=None)
+                                        pdf_status.set_text("")
+                                    _refresh_readiness()
+
+                                async def do_pdf_convert() -> None:
+                                    vault = _as_path(vault_input.value)
+                                    if vault is None or not vault.is_dir():
+                                        ui.notify("Set a vault folder first — the notes go inside it",
+                                                  type="warning")
+                                        return
+                                    pdf = _as_path(pdf_input.value)
+                                    if pdf is None or not pdf.is_file():
+                                        ui.notify("Pick a PDF file", type="warning")
+                                        return
+                                    title = (pdf_title_input.value or pdf.stem).strip()
+                                    out_dir = vault / title
+                                    pdf_status.set_text(f"converting {pdf.name} — this takes a few seconds...")
+                                    try:
+                                        # Blocking and CPU-bound over a whole book; inline it and
+                                        # the dashboard's websocket drops while it runs.
+                                        chapters = await run.io_bound(
+                                            pdf_convert.convert, pdf, out_dir, book_title=title,
+                                            first_page=int(pdf_first.value or 1),
+                                            last_page=int(pdf_last.value) if pdf_last.value else None,
+                                            page_offset=int(pdf_offset.value or 0),
+                                        )
+                                    except Exception as e:  # a bad PDF should not take the page down
+                                        pdf_status.set_text(f"conversion failed: {e}")
+                                        ui.notify("conversion failed", type="negative")
+                                        return
+                                    characters = sum(len(c.markdown) for c in chapters)
+                                    pdf_state.update(pdf=pdf_input.value, folder=str(out_dir))
+                                    pdf_status.set_text(
+                                        f"{len(chapters)} note(s), {characters:,} characters → {out_dir}")
+                                    # The book is now an ordinary vault folder; select it so the
+                                    # run is scoped to it rather than the whole vault.
+                                    folder_select.set_options(_vault_folders(vault), value=[title])
+                                    _refresh_readiness()
+                                    ui.notify(f"converted {len(chapters)} chapter(s)")
+
+                                async def do_dry_run():
+                                    p = _extraction_paths()
+                                    if p is None:
+                                        return
+                                    if not _pdf_ready():
+                                        return
+                                    globs = [f"{f}/*" for f in folder_select.value] or None
+                                    schemas = schema_select.value or _ui_schemas(p)
+                                    provider = PROVIDERS.get(settings.provider, settings.provider)
+                                    dry_run_result.set_text(f"running dry-run against {provider} ({settings.model})...")
+                                    # A real dry-run makes a few real, multi-second model calls — never
+                                    # run that inline on the event loop (it would freeze the whole
+                                    # dashboard, including the websocket keeping the page connected).
+                                    # On a paid API those sample calls are billed too.
+                                    try:
+                                        result = await run.io_bound(_run_dry_run, str(p.vault), str(p.root), globs, schemas)
+                                    except ProviderConfigError as e:
+                                        dry_run_result.set_text(f"can't dry-run: {e}")
+                                        return
+                                    dry_run_result.set_text(
+                                        f"{result['files']} files, {result['projected_calls']} calls, "
+                                        f"~{result['estimated_total_seconds'] / 60:.1f} min estimated"
+                                    )
+                                    do_dry_run.last_estimate = result
+
+                                do_dry_run.last_estimate = None
+
+                                async def add_to_queue():
                                     if _world_running:
                                         return
-                                    world_update.invalidate(p)
-                                    try:
-                                        result = ar.parse_pasted_result(ar_paste_input.value)
-                                    except ValueError as e:
-                                        ar_result_label.set_text(f"Error: {e}")
-                                        ar_result_label.classes(replace="text-red")
+                                    p = _extraction_paths()
+                                    if p is None:
                                         return
-                                    target = groups_path
-                                    target.parent.mkdir(parents=True, exist_ok=True)
-                                    report = ar.save_name_groups(
-                                        target, _ar_handoff["names"], result, ar_source_input.value.strip() or "manual",
+                                    if not _pdf_ready():
+                                        return
+                                    globs = [f"{f}/*" for f in folder_select.value] or ["*"]
+                                    schemas = schema_select.value or _ui_schemas(p)
+                                    world_update.invalidate(p)
+                                    qm.add_job(str(p.vault), str(p.root), globs, schemas,
+                                               dry_run_estimate=do_dry_run.last_estimate, layer=layer_select.value)
+                                    do_dry_run.last_estimate = None
+                                    dry_run_result.set_text("")
+                                    folder_select.set_value([])
+                                    schema_select.set_value([])
+                                    await refresh()
+
+                                with ui.row():
+                                    dry_run_button = ui.button("Dry run", on_click=do_dry_run).disable()
+                                    add_queue_button = ui.button("Add to queue", on_click=add_to_queue).disable()
+
+                                # Notes are the default source, so the conversion step starts
+                                # hidden rather than flashing on the first render.
+                                refresh_source_type(update_readiness=False)
+
+                            with ui.card().classes("w-full"):
+                                ui.label("Active run").classes("text-lg font-semibold")
+                                # One labelled row per fact rather than one long sentence: this
+                                # is the card you stare at for hours during a big scan, and the
+                                # numbers in it change at different rates.
+                                active_label = ui.label("idle")
+                                active_rows = ui.column().classes("gap-0")
+                                active_progress = ui.linear_progress(value=0).classes("w-full")
+                                async def on_stop():
+                                    qm.stop_active()
+                                    await refresh()
+
+                                async def on_resume():
+                                    if _world_running:
+                                        return
+                                    qm.resume_queue()
+                                    await refresh()
+
+                                with ui.row():
+                                    stop_button = ui.button("Stop", on_click=on_stop)
+                                    resume_button = ui.button("Resume queue", on_click=on_resume)
+
+                            with ui.card().classes("w-full"):
+                                ui.label("Queue").classes("text-lg font-semibold")
+                                queue_container = ui.column().classes("w-full")
+
+                            # Collapsed: it grows without bound and is the one thing here
+                            # you read only when something looks wrong.
+                            with ui.card().classes("w-full"):
+                                with ui.expansion("History").classes("w-full"):
+                                    history_container = ui.column().classes("w-full")
+
+                        # ---------------- Build Database tab ----------------
+                        # Everything between "the notes have been extracted" and "the
+                        # database is current", in the order it has to happen. Alias review
+                        # used to be its own tab, which hid the fact that it only works on
+                        # merged output and has to happen before Combine.
+                        with ui.tab_panel(build_tab):
+                            with ui.card().classes("w-full"):
+                                ui.label("Build Database").classes("text-lg font-semibold")
+                                ui.label(
+                                    "Turns what Extraction produced into the world database: merge the "
+                                    "per-chunk files, settle which names mean the same thing, fold them "
+                                    "together, and rebuild world.db — all inside the world's output folder."
+                                )
+                                fn_schema_select = ui.select(
+                                    UI_SCHEMAS, label="Schemas to merge (default: all available)", multiple=True,
+                                ).classes("w-full").props("use-chips")
+
+                            with ui.card().classes("w-full"):
+                                ui.label("Run all steps").classes("font-semibold")
+                                ui.label(
+                                    "Runs merge, name grouping, combine and rebuild in order. Name grouping uses "
+                                    "Sol with an OpenAI key or Opus with a Claude key, billed to that key. Existing "
+                                    "groups are reused when they cover all names. Without an API key, complete "
+                                    "the manual hand-off in step 2 first. Enable the optional alias check to "
+                                    "review matches against the existing database."
+                                ).classes("text-sm")
+                                fn_all_alias_check = ui.checkbox("Run alias check", value=False)
+                                fn_all_status = ui.label("Select a world or create one to continue.")
+                                fn_all_progress = ui.linear_progress(value=0).classes("w-full")
+                                ui.label("Progress counts stages and work items, not estimated time.").classes("text-xs")
+                                fn_all_button = ui.button("Run all steps", on_click=lambda: do_run_all()).disable()
+
+                            with ui.card().classes("w-full"):
+                                ui.label("1. Merge").classes("font-semibold")
+                                ui.label(
+                                    "Extraction writes one file per note per chunk. Merge folds those back "
+                                    "into one file per note under process/merged/ — everything below reads "
+                                    "that, so this always runs first."
+                                ).classes("text-sm")
+                                fn_merge_status = ui.label("")
+                                fn_merge_button = ui.button("Run merge", on_click=lambda: do_merge()).disable()
+
+                            with ui.card().classes("w-full"):
+                                ui.label("2. Alias review").classes("font-semibold")
+                                ui.label(
+                                    "Decides which of the names in the merged notes are the same character or "
+                                    "place (a full name, a nickname, a title). With an API key, Run all steps "
+                                    "does this automatically using Sol (OpenAI) or Opus (Claude). You can also "
+                                    "run it here. Without an API key, copy the hand-off into Claude or ChatGPT "
+                                    "and paste the answer back. Previous groups are backed up when regenerated."
+                                ).classes("text-sm")
+                                ar_status_label = ui.label("")
+                                ar_auto_button = ui.button("Group names automatically", on_click=lambda: do_auto_alias_review()).disable()
+                                ar_manual_button = ui.button("Build the hand-off", on_click=lambda: do_alias_review()).disable()
+                            ar_handoff_column = ui.column().classes("w-full gap-4")
+
+                            with ui.card().classes("w-full"):
+                                ui.label("3. Alias check (optional)").classes("font-semibold")
+                                ui.label(
+                                    "For a world that already has a database: checks the names in the merged "
+                                    "notes against the ones already in it, so a name you've written before "
+                                    "doesn't become a second entity. It proposes matches and you confirm or "
+                                    "reject each one. Nothing to do on a first build — there's no database to "
+                                    "compare against yet."
+                                ).classes("text-sm")
+                                fn_check_status = ui.label("")
+                                fn_check_button = ui.button("Collect names & check", on_click=lambda: do_alias_check()).disable()
+                            fn_alias_review_column = ui.column().classes("w-full gap-4")
+
+                            with ui.card().classes("w-full"):
+                                ui.label("4. Combine").classes("font-semibold")
+                                ui.label(
+                                    "Applies the name groups: every variant of one name becomes a single entity "
+                                    "carrying all its facts, written to result/ as one file per schema."
+                                ).classes("text-sm")
+                                fn_combine_status = ui.label("")
+                                fn_combine_button = ui.button("Run combine", on_click=lambda: do_combine()).disable()
+
+                            with ui.card().classes("w-full"):
+                                ui.label("5. Rebuild world.db").classes("font-semibold")
+                                ui.label(
+                                    "Rebuilds the database from scratch out of result/, keeping the previous copy "
+                                    "in backup/. This is the file the Claude desktop app answers from."
+                                ).classes("text-sm")
+                                with ui.expansion("Advanced — build from more than one result folder").classes("w-full"):
+                                    ui.label(
+                                        "Other result/ folders to fold into the same database: a body of notes "
+                                        "extracted elsewhere, or an earlier pass still living in its own folder. "
+                                        "One per line, as PATH or PATH=account — canon is the default. The same "
+                                        "name in two folders is one entity, with each fact keeping its own layer. "
+                                        "Saved with the world, so later rebuilds include them without asking."
+                                    ).classes("text-sm")
+                                    fn_sources_input = ui.textarea(
+                                        placeholder="D:\\...\\Player_Journal\\result=account",
+                                        on_change=lambda: refresh_paths(),
+                                    ).classes("w-full").props("autogrow")
+                                fn_build_status = ui.label("")
+                                fn_build_button = ui.button("Rebuild world.db", on_click=lambda: do_build_db()).disable()
+
+                            def do_alias_review():
+                                """Step 2: build the copy-paste hand-off for a frontier model.
+
+                                A sync click handler: an exception here would be swallowed
+                                server-side and the button would look inert, so every failure
+                                has to become visible text instead."""
+                                global _ar_handoff
+                                ar_handoff_column.clear()
+                                p = _paths()
+                                if p is None:
+                                    ar_status_label.set_text("Set the world's two folders at the top of the page first.")
+                                    return
+                                groups_path = p.name_groups
+                                root = p.merged
+                                if not root.is_dir():
+                                    ar_status_label.set_text(f"{root} doesn't exist yet — run step 1 (Merge) first.")
+                                    return
+
+                                try:
+                                    _ar_handoff = ar.build_handoff(root, settings.prompts_dir, _reference_fields(p))
+                                except Exception as e:
+                                    _ar_handoff = None
+                                    ar_status_label.set_text(f"Could not build the hand-off: {type(e).__name__}: {e}")
+                                    return
+
+                                if not _ar_handoff["names"]:
+                                    ar_status_label.set_text(
+                                        f"No names found under {root} — it has no merged output yet. Run step 1 (Merge) first."
                                     )
-                                    issues = report["issues"]
-                                    issue_bits = [f"{k}: {v}" for k, v in issues.items() if v]
-                                    msg = f"Saved {len(report['groups'])} group(s) to {target}."
-                                    if issue_bits:
-                                        msg += " Issues — " + "; ".join(issue_bits)
-                                    ar_result_label.set_text(msg)
-                                    ar_result_label.classes(replace="text-green" if not issue_bits else "text-orange")
-                                    ui.notify("name_groups.json saved")
+                                    return
 
-                                ui.button("Validate & save", on_click=ar_save)
+                                overwrite = "REPLACE" if groups_path.exists() else "be saved to"
+                                ar_status_label.set_text(
+                                    f"{len(_ar_handoff['names'])} distinct name(s) found under {root} — "
+                                    f"saving will {overwrite} {groups_path}"
+                                )
 
-                # ---------------- System tab (setup, queries, desktop-app wiring) ----------------
-                # Kept out of the main row: none of these are steps in the pipeline,
-                # and mixing them in made the left-to-right order stop meaning anything.
-        with ui.tab_panel(system_tab):
-            with ui.tabs().classes("w-full") as system_tabs:
-                setup_tab = ui.tab("Setup")
-                prompts_tab = ui.tab("Prompts")
-                query_tab = ui.tab("Query")
-                mcp_setup_tab = ui.tab("MCP Setup")
+                                with ar_handoff_column:
+                                    with ui.card().classes("w-full"):
+                                        ui.label("Copy this into a frontier model chat (Claude, ChatGPT):").classes("font-semibold")
+                                        ui.textarea(value=_ar_handoff["prompt"]).classes("w-full").props("readonly rows=14")
 
-            with ui.tab_panels(system_tabs, value=setup_tab).classes("w-full"):
+                                    with ui.card().classes("w-full"):
+                                        ui.label("Paste the model's JSON response back here:").classes("font-semibold")
+                                        ar_paste_input = ui.textarea(label="Pasted JSON result").classes("w-full").props("rows=14")
+                                        ar_source_input = ui.input("Which model did you use? (recorded alongside the result)")
+                                        ar_result_label = ui.label("")
 
-                # ---------------- Setup tab ----------------
-                with ui.tab_panel(setup_tab):
+                                        def ar_save():
+                                            if _world_running:
+                                                return
+                                            world_update.invalidate(p)
+                                            try:
+                                                result = ar.parse_pasted_result(ar_paste_input.value)
+                                            except ValueError as e:
+                                                ar_result_label.set_text(f"Error: {e}")
+                                                ar_result_label.classes(replace="text-red")
+                                                return
+                                            target = groups_path
+                                            target.parent.mkdir(parents=True, exist_ok=True)
+                                            report = ar.save_name_groups(
+                                                target, _ar_handoff["names"], result, ar_source_input.value.strip() or "manual",
+                                            )
+                                            issues = report["issues"]
+                                            issue_bits = [f"{k}: {v}" for k, v in issues.items() if v]
+                                            msg = f"Saved {len(report['groups'])} group(s) to {target}."
+                                            if issue_bits:
+                                                msg += " Issues — " + "; ".join(issue_bits)
+                                            ar_result_label.set_text(msg)
+                                            ar_result_label.classes(replace="text-green" if not issue_bits else "text-orange")
+                                            ui.notify("name_groups.json saved")
+
+                                        ui.button("Validate & save", on_click=ar_save)
+
+                        # ---------------- System tab (setup, queries, desktop-app wiring) ----------------
+                        # Kept out of the main row: none of these are steps in the pipeline,
+                        # and mixing them in made the left-to-right order stop meaning anything.
+                with ui.tab_panel(system_tab):
+                    with ui.tabs().classes("w-full") as system_tabs:
+                        setup_tab = ui.tab("Setup")
+                        prompts_tab = ui.tab("Prompts")
+                        query_tab = ui.tab("Query")
+                        mcp_setup_tab = ui.tab("MCP Setup")
+
+                    with ui.tab_panels(system_tabs, value=setup_tab).classes("w-full"):
+
+                        # ---------------- Setup tab ----------------
+                        with ui.tab_panel(setup_tab):
+                            with ui.card().classes("w-full"):
+                                ui.label("Model and API keys are in Settings, in the header.")
+                                ui.button("Open Settings", icon="settings", on_click=lambda: settings_dialog.open())
+
+                            def _render_current_model():
+                                """The active model, which may not be the provider the radio
+                                is currently showing — browsing isn't choosing."""
+                                label = PROVIDERS.get(settings.provider, settings.provider)
+                                current_model_label.set_text(f"Active: {label} · {settings.model}")
+
+                            def _render_concurrency():
+                                # The number is what's saved; the hint follows the radio,
+                                # which is what you're looking at while deciding.
+                                concurrency_input.set_value(settings.concurrency)
+                                provider = provider_radio.value
+                                default = ms.DEFAULT_CONCURRENCY[provider]
+                                concurrency_hint.set_text(
+                                    "API calls spend their time waiting, so several at once is what makes a "
+                                    f"big scan take hours instead of days. {default} is a safe start; raise it "
+                                    "until you start seeing rate-limit errors."
+                                )
+
+                            async def do_save_concurrency():
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                global settings
+                                value = int(concurrency_input.value or 1)
+                                await run.io_bound(ms.save_concurrency, DEFAULT_CONFIG, value)
+                                settings = load_settings(DEFAULT_CONFIG)
+                                ui.notify(f"Extracting {value} note(s) at once — takes effect on the next run")
+                                _render_concurrency()
+
+                            async def _apply_model_choice(model: str, provider: str):
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                global settings
+                                previous_provider = settings.provider
+                                await run.io_bound(ms.save_model_choice, DEFAULT_CONFIG, model, provider)
+                                # Providers differ in what a sane concurrency is, so carry
+                                # the new provider's default over rather than leaving the
+                                # old number behind.
+                                if provider != previous_provider:
+                                    await run.io_bound(ms.save_concurrency, DEFAULT_CONFIG, ms.DEFAULT_CONCURRENCY[provider])
+                                settings = load_settings(DEFAULT_CONFIG)
+                                ui.notify(f"Now using {PROVIDERS[provider]} · {model} — takes effect on the next run")
+                                _render_current_model()
+                                _render_concurrency()
+
+                            async def _render_provider_sections():
+                                provider = provider_radio.value
+                                _render_concurrency()
+                                source = api_keys.key_source(provider)
+                                env = api_keys.ENV_VARS[provider]
+                                api_key_status.set_text({
+                                    "environment": f"Using {env} from the environment — it overrides every saved key.",
+                                    None: "No key yet — paste one below, give it a name, and press Save key.",
+                                }.get(source, "Keys are saved on this computer, never in the project folder."))
+
+                                names = await run.io_bound(api_keys.key_names, provider)
+                                active = await run.io_bound(api_keys.active_name, provider)
+                                # set_options fires on_change; suspending it keeps
+                                # repainting the card from writing the store back.
+                                global _suspend_key_select
+                                _suspend_key_select = True
+                                api_key_select.set_options(names, value=active)
+                                _suspend_key_select = False
+                                api_key_select.set_visibility(bool(names))
+
+                                api_model_select.set_options([], value=None)
+                                if source:
+                                    await do_load_models()
+
+                            async def do_save_key():
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                key = api_key_input.value.strip()
+                                name = api_key_name_input.value.strip()
+                                if not key:
+                                    ui.notify("Paste a key first", type="warning")
+                                    return
+                                if not name:
+                                    ui.notify("Give this key a name, so you can tell it from the others", type="warning")
+                                    return
+                                await run.io_bound(api_keys.save_key, provider_radio.value, name, key)
+                                api_key_input.value = ""
+                                api_key_name_input.value = ""
+                                ui.notify(f"Key {name!r} saved on this computer and selected")
+                                await _render_provider_sections()
+
+                            async def do_select_key():
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                if _suspend_key_select or not api_key_select.value:
+                                    return
+                                await run.io_bound(api_keys.select_key, provider_radio.value, api_key_select.value)
+                                ui.notify(f"Using key {api_key_select.value!r}")
+                                await _render_provider_sections()
+
+                            async def do_forget_key():
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                name = api_key_select.value
+                                if not name:
+                                    ui.notify("No saved key to forget", type="warning")
+                                    return
+                                await run.io_bound(api_keys.forget_key, provider_radio.value, name)
+                                ui.notify(f"Key {name!r} removed")
+                                await _render_provider_sections()
+
+                            async def do_load_models():
+                                provider = provider_radio.value
+                                key = api_keys.key_for(provider)
+                                if not key:
+                                    ui.notify("Save a key first", type="warning")
+                                    return
+                                try:
+                                    ids = await run.io_bound(list_models, provider, key)
+                                except ProviderConfigError as e:
+                                    api_key_status.set_text(str(e))
+                                    return
+                                if settings.provider == provider and settings.model in ids:
+                                    preferred = settings.model
+                                elif provider == "anthropic" and "claude-opus-5" in ids:
+                                    preferred = "claude-opus-5"
+                                elif provider == "openai" and "gpt-6-luna" in ids:
+                                    preferred = "gpt-6-luna"
+                                else:
+                                    preferred = None
+                                api_model_select.set_options(ids, value=preferred)
+
+                            async def use_api_model():
+                                if not api_model_select.value:
+                                    ui.notify("Pick a model first", type="warning")
+                                    return
+                                await _apply_model_choice(api_model_select.value, provider_radio.value)
+
+                        # ---------------- Query tab (thin wrapper over the world_index CLI) ----------------
+                        with ui.tab_panel(query_tab):
+                            with ui.card().classes("w-full"):
+                                ui.label("Query").classes("text-lg font-semibold")
+                                ui.label(
+                                    "For checking what actually landed in the database after a rebuild — real "
+                                    "questions are easier to ask in the Claude desktop app (see MCP Setup). "
+                                    "The same 9 world_index CLI commands (who, facts, search, related, "
+                                    "threads, timeline, where, unexecuted, list), run straight against "
+                                    "world.db. Use \"list\" to browse entities when you don't have an exact "
+                                    "name to search for; give Id instead of Name to resolve a specific "
+                                    "candidate from an earlier result."
+                                )
+                                q_command_select = ui.select(list(qd.COMMAND_FIELDS), label="Command", value="who").classes("w-full")
+
+                                with ui.expansion("What does this command do?", icon="help").classes("w-full") as q_help:
+                                    q_help_markdown = ui.markdown("")
+
+                                q_fields = {
+                                    "name": ui.input("Name"),
+                                    "id": ui.number("Id (skip Name, resolve directly)", value=None),
+                                    "text": ui.input("Search text"),
+                                    "kind": ui.select(
+                                        {None: "(any)", "character": "character", "location": "location", "event": "event", "thread": "thread"},
+                                        label="Kind", value=None,
+                                    ),
+                                    "layer": ui.select(
+                                        {None: "(any)", "plan": "plan", "canon": "canon",
+                                         "account": "account", "reference": "reference"},
+                                        label="Layer", value=None,
+                                    ),
+                                    "limit": ui.number("Limit", value=20, format="%d"),
+                                    "offset": ui.number("Offset (skip this many — next page)", value=0, format="%d"),
+                                    "since": ui.input("Since (episode order)"),
+                                    "depth": ui.number("Depth", value=1, format="%d"),
+                                    "status": ui.input("Status"),
+                                    "stale_since": ui.input("Stale since (episode order)"),
+                                    "entity": ui.input("Entity (optional filter)"),
+                                    "entity_id": ui.number("Entity id (optional filter, instead of Entity)", value=None),
+                                    "from_": ui.input("From (episode order)"),
+                                    "to": ui.input("To (episode order)"),
+                                    "quiet": ui.checkbox("Quiet (omit quote text)"),
+                                    "positions": ui.checkbox("Show chunk:offset keys"),
+                                    "unverified": ui.checkbox("Include threads whose quote isn't in the note"),
+                                }
+                                q_json_checkbox = ui.checkbox("Raw JSON (matches --json)")
+
+                                def _update_query_fields():
+                                    command = q_command_select.value
+                                    active = set(qd.COMMAND_FIELDS[command]["fields"])
+                                    for key, widget in q_fields.items():
+                                        widget.set_visibility(key in active)
+                                    help_info = qd.COMMAND_HELP[command]
+                                    q_help_markdown.set_content(f"{help_info['description']}\n\n**Example:** {help_info['example']}")
+
+                                q_command_select.on_value_change(lambda: _update_query_fields())
+                                _update_query_fields()
+
+                                q_status_label = ui.label("")
+                                q_readiness_label = ui.label("").classes("text-sm")
+                                q_run_button = ui.button("Run", on_click=lambda: do_query()).disable()
+
+                            with ui.card().classes("w-full"):
+                                q_output = ui.markdown("")
+
+                        # ---------------- Prompts tab (what the model is actually told) ----------------
+                        with ui.tab_panel(prompts_tab):
+                            with ui.card().classes("w-full"):
+                                ui.label("Prompts").classes("text-lg font-semibold")
+                                ui.label(
+                                    "The instructions each extraction pass sends to the model, one file per "
+                                    "schema. Editing one changes what future runs extract — and the version "
+                                    "line decides whether they re-extract at all: a note is re-read only when "
+                                    "its cache key changes, and the prompt version is part of that key. Every "
+                                    "save archives the text it replaced, so nothing is edited away for good."
+                                ).classes("text-sm")
+                                with ui.row().classes("w-full items-center flex-nowrap"):
+                                    prompt_select = ui.select(
+                                        [], label="Prompt", on_change=lambda: load_prompt_text(),
+                                    ).classes("grow")
+                                    prompt_version_label = ui.label("").classes("text-sm")
+                                prompt_editor = ui.textarea().classes("w-full").props("autogrow input-class=font-mono")
+                                prompt_status = ui.label("").classes("text-sm")
+                                with ui.row().classes("items-center"):
+                                    ui.button("Save", on_click=lambda: do_prompt_save())
+                                    ui.button("Bump version & save", on_click=lambda: do_prompt_save(bump=True)) \
+                                        .tooltip("Give it the next patch version, so the next run re-extracts with it")
+                                    ui.button("Reload", on_click=lambda: load_prompt_text()).props("flat") \
+                                        .tooltip("Throw away unsaved edits and re-read the file")
+
+                            with ui.card().classes("w-full"):
+                                ui.label("Earlier versions").classes("font-semibold")
+                                ui.label(
+                                    "Every save and every restore archives the text it replaced. Restoring is "
+                                    "itself undoable for the same reason."
+                                ).classes("text-sm")
+                                with ui.row().classes("w-full items-center flex-nowrap"):
+                                    prompt_backup_select = ui.select([], label="Archived copy").classes("grow")
+                                    ui.button("Preview", on_click=lambda: do_prompt_preview()).props("flat")
+                                    ui.button("Restore", on_click=lambda: do_prompt_restore())
+                                prompt_backup_status = ui.label("").classes("text-sm")
+
+                            def _prompts_dir() -> Path:
+                                return settings.prompts_dir
+
+                            def refresh_prompt_list():
+                                names = pstore.list_prompts(_prompts_dir())
+                                prompt_select.set_options(names, value=prompt_select.value or (names[0] if names else None))
+                                load_prompt_text()
+
+                            def refresh_prompt_backups():
+                                name = prompt_select.value
+                                _prompt_backups.clear()
+                                if not name:
+                                    prompt_backup_select.set_options([], value=None)
+                                    return
+                                for entry in pstore.list_backups(_prompts_dir(), name):
+                                    label = f"{entry['saved_at']} — was version {entry['version']}"
+                                    _prompt_backups[label] = entry["path"]
+                                prompt_backup_select.set_options(list(_prompt_backups), value=None)
+                                prompt_backup_status.set_text(
+                                    f"{len(_prompt_backups)} archived copy(ies)" if _prompt_backups
+                                    else "No archived copies yet — the first save makes one."
+                                )
+
+                            def load_prompt_text():
+                                name = prompt_select.value
+                                if not name:
+                                    return
+                                text = pstore.read_prompt(_prompts_dir(), name)
+                                prompt_editor.value = text
+                                prompt_version_label.set_text(f"version {pstore.prompt_version(text) or '?'}")
+                                prompt_status.set_text(f"{_prompts_dir() / (name + '.md')}")
+                                refresh_prompt_backups()
+
+                            async def do_prompt_save(bump: bool = False):
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                name = prompt_select.value
+                                if not name:
+                                    return
+                                text = prompt_editor.value
+                                if bump:
+                                    current = pstore.prompt_version(text)
+                                    if not current:
+                                        ui.notify("This prompt has no version: line to bump", type="warning")
+                                        return
+                                    text = pstore.set_version(text, pstore.bump_patch(current))
+                                try:
+                                    report = await run.io_bound(pstore.save_prompt, _prompts_dir(), name, text)
+                                except ValueError as e:
+                                    prompt_status.set_text(str(e))
+                                    ui.notify(str(e), type="negative")
+                                    return
+                                prompt_editor.value = text
+                                prompt_version_label.set_text(f"version {report['version']}")
+                                if report["version_changed"]:
+                                    prompt_status.set_text(
+                                        f"Saved as version {report['version']} (was {report['previous_version']}). "
+                                        f"Every note will be re-extracted on the next run — that is the whole vault, "
+                                        f"and on a paid model it is billed again."
+                                    )
+                                else:
+                                    prompt_status.set_text(
+                                        f"Saved, version still {report['version']}. Notes already extracted keep their "
+                                        f"current results — only notes that change will use this text. Use "
+                                        f"'Bump version & save' to re-extract everything with it."
+                                    )
+                                ui.notify(f"{name}.md saved")
+                                refresh_prompt_backups()
+
+                            def do_prompt_preview():
+                                path = _prompt_backups.get(prompt_backup_select.value)
+                                if not path:
+                                    ui.notify("Pick an archived copy first", type="warning")
+                                    return
+                                prompt_editor.value = Path(path).read_text(encoding="utf-8")
+                                prompt_backup_status.set_text(
+                                    f"Showing {path.name} — it is NOT saved yet; press Restore to keep it, "
+                                    f"or Reload to go back to the current text."
+                                )
+
+                            async def do_prompt_restore():
+                                if _world_running:
+                                    ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
+                                    return
+                                name = prompt_select.value
+                                path = _prompt_backups.get(prompt_backup_select.value)
+                                if not (name and path):
+                                    ui.notify("Pick an archived copy first", type="warning")
+                                    return
+                                report = await run.io_bound(pstore.restore_backup, _prompts_dir(), name, path)
+                                load_prompt_text()
+                                prompt_backup_status.set_text(
+                                    f"Restored {path.name} — now version {report['version']}."
+                                    + ("" if report["version_changed"] else
+                                       " The version is unchanged, so already-extracted notes keep their results.")
+                                )
+                                ui.notify(f"{name}.md restored")
+
+                            ui.timer(0.1, refresh_prompt_list, once=True)
+
+                        # ---------------- MCP Setup tab (desktop integrations) ----------------
+                        with ui.tab_panel(mcp_setup_tab):
+                            with ui.card().classes("w-full"):
+                                ui.label("Worlds").classes("text-lg font-semibold")
+                                ui.label(
+                                    "Every world the MCP server can answer questions about — the ones saved at "
+                                    "the top of this page. With more than one, ask it to select_world(name) at "
+                                    f"the start of a conversation. Stored in {world_registry.registry_path()}."
+                                )
+                                worlds_column = ui.column().classes("w-full gap-2")
+
+                            with ui.card().classes("w-full"):
+                                ui.label("MCP Setup").classes("text-lg font-semibold")
+                                ui.label(
+                                    "Registers the same local world_index MCP server with Claude Desktop or "
+                                    "ChatGPT desktop / Codex, so world "
+                                    "questions can be answered there in plain chat, no terminal — the same queries as "
+                                    "the Query tab and the 'world' Claude Code skill. See world_index/MCP_README.md."
+                                )
+                                mcp_client_select = ui.select(
+                                    mcps.CLIENTS, value="claude", label="Connect to",
+                                    on_change=lambda: do_mcp_client_change(),
+                                ).classes("w-full")
+                                mcp_config_input = _path_input(
+                                    "Client config file", value=str(mcps.default_config_path()),
+                                    mode="save", filetypes=[("Config files", "*.json *.toml"), ("All files", "*.*")],
+                                )
+                                ui.label(
+                                    "ChatGPT desktop uses the shared Codex config, so installing there also "
+                                    "enables this server in Codex. ChatGPT on the web needs a separate "
+                                    "plugin/tunnel connection and does not read this local file."
+                                ).classes("text-sm")
+                                ui.label(
+                                    "The server reads the world list above, so there's no database path to set "
+                                    "here — it picks whichever world the conversation selects."
+                                ).classes("text-sm")
+
+                                ui.label("This entry will be merged in (other servers already configured are left alone):").classes("font-semibold")
+                                mcp_preview = ui.markdown("")
+                                mcp_status_label = ui.label("")
+
+                                with ui.row():
+                                    ui.button("Check status", on_click=lambda: do_mcp_check())
+                                    ui.button("Install / update", on_click=lambda: do_mcp_install())
+
+                # ---------------- Readme tab ----------------
+                with ui.tab_panel(readme_tab):
                     with ui.card().classes("w-full"):
-                        ui.label("Model").classes("text-lg font-semibold")
-                        ui.label("Extraction and alias checks use this model. Name grouping uses Sol (OpenAI) or Opus (Claude).")
-                        current_model_label = ui.label("")
-
-                        # Claude and ChatGPT need a key and bill every call.
-                        provider_radio = ui.radio(
-                            PROVIDERS, value=settings.provider,
-                            on_change=lambda: _render_provider_sections(),
-                        ).props("inline")
-
-                        # Belongs to the model, not to a run: how many notes are
-                        # in flight at once is a property of what's answering.
-                        with ui.row().classes("w-full items-center"):
-                            concurrency_input = ui.number(
-                                "Notes at once", value=settings.concurrency, min=1, max=32, precision=0,
-                            ).classes("grow")
-                            ui.button("Save", on_click=lambda: do_save_concurrency())
-                        concurrency_hint = ui.label("").classes("text-sm")
-
-                        with ui.column().classes("w-full gap-2"):
-                            api_key_status = ui.label("")
-                            # Only names are ever shown: the keys themselves stay
-                            # write-only, so a screenshot or a screen share of this
-                            # page can't leak one.
-                            with ui.row().classes("w-full items-center flex-nowrap"):
-                                api_key_select = ui.select(
-                                    [], label="Key in use", on_change=lambda: do_select_key(),
-                                ).classes("grow")
-                                ui.button("Forget", on_click=lambda: do_forget_key()).props("flat") \
-                                    .tooltip("Delete the selected key from this computer")
-                            with ui.row().classes("w-full items-center flex-nowrap"):
-                                api_key_name_input = ui.input(
-                                    "Name for this key", placeholder="personal, work, ...",
-                                ).classes("w-1/3")
-                                api_key_input = ui.input(
-                                    "Paste a new key", password=True, password_toggle_button=True,
-                                ).classes("grow")
-                                ui.button("Save key", on_click=lambda: do_save_key())
-                            with ui.row().classes("w-full items-center flex-nowrap"):
-                                api_model_select = ui.select([], label="Models this key can use").classes("grow")
-                                ui.button("Refresh", on_click=lambda: do_load_models()).props("flat")
-                                ui.button("Use this", on_click=lambda: use_api_model())
-                            ui.label(
-                                "Every call is billed to this key. Switching model also re-extracts every "
-                                "note on its next run, since cached results are kept per model — try a dry "
-                                "run on one small folder first."
-                            ).classes("text-sm text-orange")
-
-                    def _render_current_model():
-                        """The active model, which may not be the provider the radio
-                        is currently showing — browsing isn't choosing."""
-                        label = PROVIDERS.get(settings.provider, settings.provider)
-                        current_model_label.set_text(f"Active: {label} · {settings.model}")
-
-                    def _render_concurrency():
-                        # The number is what's saved; the hint follows the radio,
-                        # which is what you're looking at while deciding.
-                        concurrency_input.set_value(settings.concurrency)
-                        provider = provider_radio.value
-                        default = ms.DEFAULT_CONCURRENCY[provider]
-                        concurrency_hint.set_text(
-                            "API calls spend their time waiting, so several at once is what makes a "
-                            f"big scan take hours instead of days. {default} is a safe start; raise it "
-                            "until you start seeing rate-limit errors."
-                        )
-
-                    async def do_save_concurrency():
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        global settings
-                        value = int(concurrency_input.value or 1)
-                        await run.io_bound(ms.save_concurrency, DEFAULT_CONFIG, value)
-                        settings = load_settings(DEFAULT_CONFIG)
-                        ui.notify(f"Extracting {value} note(s) at once — takes effect on the next run")
-                        _render_concurrency()
-
-                    async def _apply_model_choice(model: str, provider: str):
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        global settings
-                        previous_provider = settings.provider
-                        await run.io_bound(ms.save_model_choice, DEFAULT_CONFIG, model, provider)
-                        # Providers differ in what a sane concurrency is, so carry
-                        # the new provider's default over rather than leaving the
-                        # old number behind.
-                        if provider != previous_provider:
-                            await run.io_bound(ms.save_concurrency, DEFAULT_CONFIG, ms.DEFAULT_CONCURRENCY[provider])
-                        settings = load_settings(DEFAULT_CONFIG)
-                        ui.notify(f"Now using {PROVIDERS[provider]} · {model} — takes effect on the next run")
-                        _render_current_model()
-                        _render_concurrency()
-
-                    async def _render_provider_sections():
-                        provider = provider_radio.value
-                        _render_concurrency()
-                        source = api_keys.key_source(provider)
-                        env = api_keys.ENV_VARS[provider]
-                        api_key_status.set_text({
-                            "environment": f"Using {env} from the environment — it overrides every saved key.",
-                            None: "No key yet — paste one below, give it a name, and press Save key.",
-                        }.get(source, "Keys are saved on this computer, never in the project folder."))
-
-                        names = await run.io_bound(api_keys.key_names, provider)
-                        active = await run.io_bound(api_keys.active_name, provider)
-                        # set_options fires on_change; suspending it keeps
-                        # repainting the card from writing the store back.
-                        global _suspend_key_select
-                        _suspend_key_select = True
-                        api_key_select.set_options(names, value=active)
-                        _suspend_key_select = False
-                        api_key_select.set_visibility(bool(names))
-
-                        api_model_select.set_options([], value=None)
-                        if source:
-                            await do_load_models()
-
-                    async def do_save_key():
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        key = api_key_input.value.strip()
-                        name = api_key_name_input.value.strip()
-                        if not key:
-                            ui.notify("Paste a key first", type="warning")
-                            return
-                        if not name:
-                            ui.notify("Give this key a name, so you can tell it from the others", type="warning")
-                            return
-                        await run.io_bound(api_keys.save_key, provider_radio.value, name, key)
-                        api_key_input.value = ""
-                        api_key_name_input.value = ""
-                        ui.notify(f"Key {name!r} saved on this computer and selected")
-                        await _render_provider_sections()
-
-                    async def do_select_key():
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        if _suspend_key_select or not api_key_select.value:
-                            return
-                        await run.io_bound(api_keys.select_key, provider_radio.value, api_key_select.value)
-                        ui.notify(f"Using key {api_key_select.value!r}")
-                        await _render_provider_sections()
-
-                    async def do_forget_key():
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        name = api_key_select.value
-                        if not name:
-                            ui.notify("No saved key to forget", type="warning")
-                            return
-                        await run.io_bound(api_keys.forget_key, provider_radio.value, name)
-                        ui.notify(f"Key {name!r} removed")
-                        await _render_provider_sections()
-
-                    async def do_load_models():
-                        provider = provider_radio.value
-                        key = api_keys.key_for(provider)
-                        if not key:
-                            ui.notify("Save a key first", type="warning")
-                            return
-                        try:
-                            ids = await run.io_bound(list_models, provider, key)
-                        except ProviderConfigError as e:
-                            api_key_status.set_text(str(e))
-                            return
-                        if settings.provider == provider and settings.model in ids:
-                            preferred = settings.model
-                        elif provider == "anthropic" and "claude-opus-5" in ids:
-                            preferred = "claude-opus-5"
-                        elif provider == "openai" and "gpt-6-luna" in ids:
-                            preferred = "gpt-6-luna"
-                        else:
-                            preferred = None
-                        api_model_select.set_options(ids, value=preferred)
-
-                    async def use_api_model():
-                        if not api_model_select.value:
-                            ui.notify("Pick a model first", type="warning")
-                            return
-                        await _apply_model_choice(api_model_select.value, provider_radio.value)
-
-                # ---------------- Query tab (thin wrapper over the world_index CLI) ----------------
-                with ui.tab_panel(query_tab):
-                    with ui.card().classes("w-full"):
-                        ui.label("Query").classes("text-lg font-semibold")
-                        ui.label(
-                            "For checking what actually landed in the database after a rebuild — real "
-                            "questions are easier to ask in the Claude desktop app (see MCP Setup). "
-                            "The same 9 world_index CLI commands (who, facts, search, related, "
-                            "threads, timeline, where, unexecuted, list), run straight against "
-                            "world.db. Use \"list\" to browse entities when you don't have an exact "
-                            "name to search for; give Id instead of Name to resolve a specific "
-                            "candidate from an earlier result."
-                        )
-                        q_command_select = ui.select(list(qd.COMMAND_FIELDS), label="Command", value="who").classes("w-full")
-
-                        with ui.expansion("What does this command do?", icon="help").classes("w-full") as q_help:
-                            q_help_markdown = ui.markdown("")
-
-                        q_fields = {
-                            "name": ui.input("Name"),
-                            "id": ui.number("Id (skip Name, resolve directly)", value=None),
-                            "text": ui.input("Search text"),
-                            "kind": ui.select(
-                                {None: "(any)", "character": "character", "location": "location", "event": "event", "thread": "thread"},
-                                label="Kind", value=None,
-                            ),
-                            "layer": ui.select(
-                                {None: "(any)", "plan": "plan", "canon": "canon",
-                                 "account": "account", "reference": "reference"},
-                                label="Layer", value=None,
-                            ),
-                            "limit": ui.number("Limit", value=20, format="%d"),
-                            "offset": ui.number("Offset (skip this many — next page)", value=0, format="%d"),
-                            "since": ui.input("Since (episode order)"),
-                            "depth": ui.number("Depth", value=1, format="%d"),
-                            "status": ui.input("Status"),
-                            "stale_since": ui.input("Stale since (episode order)"),
-                            "entity": ui.input("Entity (optional filter)"),
-                            "entity_id": ui.number("Entity id (optional filter, instead of Entity)", value=None),
-                            "from_": ui.input("From (episode order)"),
-                            "to": ui.input("To (episode order)"),
-                            "quiet": ui.checkbox("Quiet (omit quote text)"),
-                            "positions": ui.checkbox("Show chunk:offset keys"),
-                            "unverified": ui.checkbox("Include threads whose quote isn't in the note"),
-                        }
-                        q_json_checkbox = ui.checkbox("Raw JSON (matches --json)")
-
-                        def _update_query_fields():
-                            command = q_command_select.value
-                            active = set(qd.COMMAND_FIELDS[command]["fields"])
-                            for key, widget in q_fields.items():
-                                widget.set_visibility(key in active)
-                            help_info = qd.COMMAND_HELP[command]
-                            q_help_markdown.set_content(f"{help_info['description']}\n\n**Example:** {help_info['example']}")
-
-                        q_command_select.on_value_change(lambda: _update_query_fields())
-                        _update_query_fields()
-
-                        q_status_label = ui.label("")
-                        q_readiness_label = ui.label("").classes("text-sm")
-                        q_run_button = ui.button("Run", on_click=lambda: do_query()).disable()
-
-                    with ui.card().classes("w-full"):
-                        q_output = ui.markdown("")
-
-                # ---------------- Prompts tab (what the model is actually told) ----------------
-                with ui.tab_panel(prompts_tab):
-                    with ui.card().classes("w-full"):
-                        ui.label("Prompts").classes("text-lg font-semibold")
-                        ui.label(
-                            "The instructions each extraction pass sends to the model, one file per "
-                            "schema. Editing one changes what future runs extract — and the version "
-                            "line decides whether they re-extract at all: a note is re-read only when "
-                            "its cache key changes, and the prompt version is part of that key. Every "
-                            "save archives the text it replaced, so nothing is edited away for good."
-                        ).classes("text-sm")
-                        with ui.row().classes("w-full items-center flex-nowrap"):
-                            prompt_select = ui.select(
-                                [], label="Prompt", on_change=lambda: load_prompt_text(),
-                            ).classes("grow")
-                            prompt_version_label = ui.label("").classes("text-sm")
-                        prompt_editor = ui.textarea().classes("w-full").props("autogrow input-class=font-mono")
-                        prompt_status = ui.label("").classes("text-sm")
-                        with ui.row().classes("items-center"):
-                            ui.button("Save", on_click=lambda: do_prompt_save())
-                            ui.button("Bump version & save", on_click=lambda: do_prompt_save(bump=True)) \
-                                .tooltip("Give it the next patch version, so the next run re-extracts with it")
-                            ui.button("Reload", on_click=lambda: load_prompt_text()).props("flat") \
-                                .tooltip("Throw away unsaved edits and re-read the file")
-
-                    with ui.card().classes("w-full"):
-                        ui.label("Earlier versions").classes("font-semibold")
-                        ui.label(
-                            "Every save and every restore archives the text it replaced. Restoring is "
-                            "itself undoable for the same reason."
-                        ).classes("text-sm")
-                        with ui.row().classes("w-full items-center flex-nowrap"):
-                            prompt_backup_select = ui.select([], label="Archived copy").classes("grow")
-                            ui.button("Preview", on_click=lambda: do_prompt_preview()).props("flat")
-                            ui.button("Restore", on_click=lambda: do_prompt_restore())
-                        prompt_backup_status = ui.label("").classes("text-sm")
-
-                    def _prompts_dir() -> Path:
-                        return settings.prompts_dir
-
-                    def refresh_prompt_list():
-                        names = pstore.list_prompts(_prompts_dir())
-                        prompt_select.set_options(names, value=prompt_select.value or (names[0] if names else None))
-                        load_prompt_text()
-
-                    def refresh_prompt_backups():
-                        name = prompt_select.value
-                        _prompt_backups.clear()
-                        if not name:
-                            prompt_backup_select.set_options([], value=None)
-                            return
-                        for entry in pstore.list_backups(_prompts_dir(), name):
-                            label = f"{entry['saved_at']} — was version {entry['version']}"
-                            _prompt_backups[label] = entry["path"]
-                        prompt_backup_select.set_options(list(_prompt_backups), value=None)
-                        prompt_backup_status.set_text(
-                            f"{len(_prompt_backups)} archived copy(ies)" if _prompt_backups
-                            else "No archived copies yet — the first save makes one."
-                        )
-
-                    def load_prompt_text():
-                        name = prompt_select.value
-                        if not name:
-                            return
-                        text = pstore.read_prompt(_prompts_dir(), name)
-                        prompt_editor.value = text
-                        prompt_version_label.set_text(f"version {pstore.prompt_version(text) or '?'}")
-                        prompt_status.set_text(f"{_prompts_dir() / (name + '.md')}")
-                        refresh_prompt_backups()
-
-                    async def do_prompt_save(bump: bool = False):
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        name = prompt_select.value
-                        if not name:
-                            return
-                        text = prompt_editor.value
-                        if bump:
-                            current = pstore.prompt_version(text)
-                            if not current:
-                                ui.notify("This prompt has no version: line to bump", type="warning")
-                                return
-                            text = pstore.set_version(text, pstore.bump_patch(current))
-                        try:
-                            report = await run.io_bound(pstore.save_prompt, _prompts_dir(), name, text)
-                        except ValueError as e:
-                            prompt_status.set_text(str(e))
-                            ui.notify(str(e), type="negative")
-                            return
-                        prompt_editor.value = text
-                        prompt_version_label.set_text(f"version {report['version']}")
-                        if report["version_changed"]:
-                            prompt_status.set_text(
-                                f"Saved as version {report['version']} (was {report['previous_version']}). "
-                                f"Every note will be re-extracted on the next run — that is the whole vault, "
-                                f"and on a paid model it is billed again."
-                            )
-                        else:
-                            prompt_status.set_text(
-                                f"Saved, version still {report['version']}. Notes already extracted keep their "
-                                f"current results — only notes that change will use this text. Use "
-                                f"'Bump version & save' to re-extract everything with it."
-                            )
-                        ui.notify(f"{name}.md saved")
-                        refresh_prompt_backups()
-
-                    def do_prompt_preview():
-                        path = _prompt_backups.get(prompt_backup_select.value)
-                        if not path:
-                            ui.notify("Pick an archived copy first", type="warning")
-                            return
-                        prompt_editor.value = Path(path).read_text(encoding="utf-8")
-                        prompt_backup_status.set_text(
-                            f"Showing {path.name} — it is NOT saved yet; press Restore to keep it, "
-                            f"or Reload to go back to the current text."
-                        )
-
-                    async def do_prompt_restore():
-                        if _world_running:
-                            ui.notify("Finish or stop the world update before changing model settings, keys, or prompts.", type="warning")
-                            return
-                        name = prompt_select.value
-                        path = _prompt_backups.get(prompt_backup_select.value)
-                        if not (name and path):
-                            ui.notify("Pick an archived copy first", type="warning")
-                            return
-                        report = await run.io_bound(pstore.restore_backup, _prompts_dir(), name, path)
-                        load_prompt_text()
-                        prompt_backup_status.set_text(
-                            f"Restored {path.name} — now version {report['version']}."
-                            + ("" if report["version_changed"] else
-                               " The version is unchanged, so already-extracted notes keep their results.")
-                        )
-                        ui.notify(f"{name}.md restored")
-
-                    ui.timer(0.1, refresh_prompt_list, once=True)
-
-                # ---------------- MCP Setup tab (desktop integrations) ----------------
-                with ui.tab_panel(mcp_setup_tab):
-                    with ui.card().classes("w-full"):
-                        ui.label("Worlds").classes("text-lg font-semibold")
-                        ui.label(
-                            "Every world the MCP server can answer questions about — the ones saved at "
-                            "the top of this page. With more than one, ask it to select_world(name) at "
-                            f"the start of a conversation. Stored in {world_registry.registry_path()}."
-                        )
-                        worlds_column = ui.column().classes("w-full gap-2")
-
-                    with ui.card().classes("w-full"):
-                        ui.label("MCP Setup").classes("text-lg font-semibold")
-                        ui.label(
-                            "Registers the same local world_index MCP server with Claude Desktop or "
-                            "ChatGPT desktop / Codex, so world "
-                            "questions can be answered there in plain chat, no terminal — the same queries as "
-                            "the Query tab and the 'world' Claude Code skill. See world_index/MCP_README.md."
-                        )
-                        mcp_client_select = ui.select(
-                            mcps.CLIENTS, value="claude", label="Connect to",
-                            on_change=lambda: do_mcp_client_change(),
-                        ).classes("w-full")
-                        mcp_config_input = _path_input(
-                            "Client config file", value=str(mcps.default_config_path()),
-                            mode="save", filetypes=[("Config files", "*.json *.toml"), ("All files", "*.*")],
-                        )
-                        ui.label(
-                            "ChatGPT desktop uses the shared Codex config, so installing there also "
-                            "enables this server in Codex. ChatGPT on the web needs a separate "
-                            "plugin/tunnel connection and does not read this local file."
-                        ).classes("text-sm")
-                        ui.label(
-                            "The server reads the world list above, so there's no database path to set "
-                            "here — it picks whichever world the conversation selects."
-                        ).classes("text-sm")
-
-                        ui.label("This entry will be merged in (other servers already configured are left alone):").classes("font-semibold")
-                        mcp_preview = ui.markdown("")
-                        mcp_status_label = ui.label("")
-
-                        with ui.row():
-                            ui.button("Check status", on_click=lambda: do_mcp_check())
-                            ui.button("Install / update", on_click=lambda: do_mcp_install())
-
-        # ---------------- Readme tab ----------------
-        with ui.tab_panel(readme_tab):
-            with ui.card().classes("w-full"):
-                ui.label("Help").classes("text-lg font-semibold")
-                ui.markdown(README_TEXT)
+                        ui.label("Help").classes("text-lg font-semibold")
+                        ui.markdown(README_TEXT)
 
 
 def _fn_paths() -> world_registry.WorldPaths | None:
@@ -1386,7 +1461,7 @@ def _world_issue(p, model_ready):
         return "Finish or clear the work in Advanced before updating a world."
     provider = gn.grouping_provider(settings)
     if not provider or not api_keys.key_for(provider):
-        return "Add a Claude or OpenAI API key in System > Setup for automatic name grouping."
+        return "Add a Claude or OpenAI API key in Settings for automatic name grouping."
     missing = [str(path) for path, _ in _extra_sources() if not path.is_dir()]
     if missing:
         return "An additional result folder is missing. Check Advanced > Build Database: " + ", ".join(missing)
@@ -1414,96 +1489,77 @@ def _refresh_world_workflow(p):
     fn_sources_input.enabled = not _world_running
     world_stop_button.set_visibility(_world_running)
     world_stop_button.enabled = not _world_stop_requested
-    world_stop_button.set_text("Stop" if _world_stage == 0 else "Stop after this step")
+    world_stop_button.set_text(t("world.stop") if _world_stage == 0 else t("world.stop_after_step"))
     world_last_update_label.set_text(f"Last completed: {record['last_completed']}" if record.get("last_completed") else "")
     if not _world_running:
-        status = record.get("status")
-        world_status_label.set_text("World updated." if status == "completed" else
-                                    f"{record.get('stage', 'Build')} stopped: {record.get('error') or 'Dashboard closed during the run.'} Resume to continue." if resumable else
-                                    "No update started.")
-        world_progress.set_value(1 if status == "completed" else record.get("next_step", 0) / 5)
-        world_summary_label.set_text("\n".join(f"{stage}: {summary}" for stage, summary in record.get("summary", {}).items()))
+        status_text = _idle_world_status(record)
+        for label, bar, summary_label in ((world_status_label, world_progress, world_summary_label),
+                                          (ws_status_label, ws_progress, ws_summary_label)):
+            label.set_text(status_text)
+            bar.set_value(1 if record.get("status") == "completed" else record.get("next_step", 0) / len(world_update.STEPS))
+            summary_label.set_text(sc.summary_text(record.get("summary", {})))
+    _refresh_world_controls(p, record, issue)
 
 
 def do_world_stop():
     global _world_stop_requested
-    if not _world_running or _world_process is None:
+    if not _world_running:
         return
     _world_stop_requested = True
-    if _world_stage == 0:
-        # Extraction caches every finished unit, so stopping it at once loses
-        # only the calls in flight; the next run resumes from the cache.
-        _world_process.terminate()
-    else:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        WORLD_STOP.write_bytes(b"")
-    world_status_label.set_text("Stopping extraction..." if _world_stage == 0 else "Finishing this step, then stopping...")
-    world_stop_button.disable()
+    # Extraction caches every finished unit, so stopping it at once loses
+    # only the calls in flight; a later step finishes first.
+    world_run.stop(_world_stage)
+    for label in (world_status_label, ws_status_label):
+        label.set_text(t("world.stopping"))
+    for button in (world_stop_button, ws_stop_button):
+        button.disable()
 
 
-def _world_update_command(name: str, folders: list[str], layer: str, schemas: list[str]) -> list[str]:
-    cmd = [sys.executable, "-m", "world_index.cli", "update", "--world", name, "--layer", layer,
-           "--config", str(DEFAULT_CONFIG), "--status-file", str(WORLD_STATUS), "--stop-file", str(WORLD_STOP)]
-    for folder in folders:
-        cmd += ["--only", folder]
-    for schema in schemas:
-        cmd += ["--schema", schema]
-    return cmd
+def _show_world_progress(view: dict) -> None:
+    text, summary = sc.progress_text(view), sc.summary_text(view["summary"])
+    for label, bar, summary_label in ((world_status_label, world_progress, world_summary_label),
+                                      (ws_status_label, ws_progress, ws_summary_label)):
+        label.set_text(text)
+        bar.set_value(round(view["fraction"], 2))
+        summary_label.set_text(summary)
 
 
-async def do_world_update():
+async def do_world_update(from_screen: bool = False):
     """Runs `world update` — the same command an agent runs — and shows its
     progress from the files it writes."""
-    global _world_running, _world_stop_requested, _world_stage, _world_process
+    global _world_running, _world_stop_requested, _world_stage
     if _world_running:
         return
     p = _paths(notify=False)
-    issue = _world_issue(p, _last_model_ready)
+    issue = t("world.busy") if world_run.running else _world_issue(p, _last_model_ready)
     if issue:
-        world_ready_label.set_text(issue)
+        (ws_ready_label if from_screen else world_ready_label).set_text(issue)
         return
+    folders = (ws_folders if from_screen else world_folder_select).value or []
+    layer = (ws_layer if from_screen else world_layer_select).value
     _world_running, _world_stop_requested, _world_stage = True, False, 0
     _refresh_readiness()
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    for path in (WORLD_STATUS, WORLD_STOP):
-        path.unlink(missing_ok=True)
-    cmd = _world_update_command(world_select.value, list(world_folder_select.value or []),
-                                world_layer_select.value, _ui_schemas(p))
-    total = len(world_update.STEPS)
     try:
-        with open(WORLD_LOG, "w", encoding="utf-8") as log:
-            _world_process = subprocess.Popen(cmd, cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT)
-            while _world_process.poll() is None:
-                state = world_update.load_state(p)
-                if state.get("status") == "running":
-                    _world_stage = state.get("step", 0)
-                    label = f"Step {_world_stage + 1}/{total} - {state.get('stage', '')}"
-                    fraction = _world_stage / total
-                    if _world_stage == 0 and WORLD_STATUS.is_file():
-                        try:
-                            progress = json.loads(WORLD_STATUS.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            progress = {}
-                        label += f": {progress.get('done', 0)}/{progress.get('total', 0)} units"
-                        fraction = _fraction(progress.get("done", 0), progress.get("total", 0)) / total
-                    world_status_label.set_text(label)
-                    world_progress.set_value(fraction)
-                    world_summary_label.set_text(
-                        "\n".join(f"{stage}: {value}" for stage, value in state.get("summary", {}).items()))
-                    _refresh_readiness()
-                await asyncio.sleep(0.3)
-        code = _world_process.returncode
+        world_run.start(world_select.value, DEFAULT_CONFIG, list(folders), layer, _ui_schemas(p))
+        while world_run.running:
+            view = world_run.progress(p)
+            if view["running"]:
+                _world_stage = view["step"]
+                _show_world_progress(view)
+                _refresh_readiness()
+            await asyncio.sleep(0.3)
+        code, message = world_run.finish()
         if code == 0:
-            ui.notify("World updated")
+            ui.notify(t("world.updated"))
         elif not _world_stop_requested:
-            tail = WORLD_LOG.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:] or [""]
-            message = tail[0].removeprefix("error: ") or f"exit {code}"
-            world_status_label.set_text(f"World update stopped: {message}")
-            ui.notify(f"World update stopped: {message}", type="negative")
+            message = t("world.failed", error=message or f"exit {code}")
+            for label in (world_status_label, ws_status_label):
+                label.set_text(message)
+            ui.notify(message, type="negative")
     finally:
-        _world_running, _world_process = False, None
-        WORLD_STOP.unlink(missing_ok=True)
+        _world_running = False
         _refresh_readiness()
+        render_world_screen()
 
 
 async def do_merge():
@@ -1573,7 +1629,7 @@ async def do_alias_check():
 
     client = _client_or_notify()
     if client is None:
-        fn_check_status.set_text("stopped: the active model isn't usable — see System → Setup")
+        fn_check_status.set_text("stopped: the active model isn't usable — see Settings")
         return
     fn_check_status.set_text(f"checking {len(names)} name(s)...")
     results = await run.io_bound(am.check_names, names, p.db, settings, client)
@@ -1741,7 +1797,7 @@ async def do_run_all():
             return
         client = _client_or_notify()
         if client is None:
-            _all_status("Stopped: the active model isn't usable — see System → Setup")
+            _all_status("Stopped: the active model isn't usable — see Settings")
             return
         results = await _run_all_step(check_stage, "Alias check (names)", am.check_names, names, p.db, settings, client, report_progress=True)
         fn_check_status.set_text(f"{len(results)} name(s) checked")
@@ -1900,13 +1956,13 @@ def _refresh_readiness(model_ready: bool | None = None):
     grouping_key_ready = bool(grouping_provider and api_keys.key_for(grouping_provider))
     if reasons["group"] is None and not grouping_key_ready:
         ar_auto_button.disable()
-        hint = "Select a frontier model and add its API key in System > Setup."
+        hint = "Select a frontier model and add its API key in Settings."
         if _button_readiness_hints.get(ar_auto_button.id) != hint:
             ar_auto_button.tooltip(hint)
             _button_readiness_hints[ar_auto_button.id] = hint
     if (reasons["run_all"] is None and grouping_provider and not grouping_key_ready
             and not p.name_groups.is_file()):
-        reasons["run_all"] = "Add an API key in System → Setup before automatic name grouping."
+        reasons["run_all"] = "Add an API key in Settings before automatic name grouping."
         fn_all_button.disable()
         fn_all_button.tooltip(reasons["run_all"])
         _button_readiness_hints[fn_all_button.id] = reasons["run_all"]
@@ -2222,11 +2278,161 @@ async def refresh():
                     ui.code(entry["log_tail"]).classes("w-full text-xs")
 
 
+# ---------------- Worlds and World screens ----------------
+
+def show_screen(name: str) -> None:
+    screen_panels.set_value(name)
+    if name == "worlds":
+        render_worlds()
+    elif name == "world":
+        render_world_screen()
+
+
+def open_world(name: str) -> None:
+    world_select.set_value(name)  # the developer view follows the same world
+    show_screen("world")
+
+
+def render_worlds() -> None:
+    world_cards.clear()
+    registered = world_registry.load_registry()
+    with world_cards:
+        if not registered:
+            ui.label(t("worlds.empty")).classes("text-sm italic")
+        for name in sorted(registered):
+            overview = manage.world_overview(name)
+            with ui.card().classes("w-full"):
+                with ui.row().classes("w-full items-center"):
+                    with ui.column().classes("gap-0 grow"):
+                        ui.label(name).classes("text-lg font-semibold")
+                        for line in sc.overview_lines(overview):
+                            ui.label(line).classes("text-sm")
+                    ui.button(t("worlds.open"), on_click=lambda n=name: open_world(n))
+
+
+def open_create_dialog() -> None:
+    for field in (create_name_input, create_notes_input, create_out_input):
+        field.set_value("")
+    create_status_label.set_text("")
+    create_dialog.open()
+
+
+async def do_create_world():
+    name, notes, out = create_name_input.value or "", _as_path(create_notes_input.value), _as_path(create_out_input.value)
+    if notes is None or out is None:
+        create_status_label.set_text(t("create.notes") + " / " + t("create.out") + "?")
+        return
+    try:
+        await run.io_bound(manage.create_world, name, notes, out)
+    except (ValueError, OSError) as e:
+        create_status_label.set_text(str(e))
+        return
+    create_dialog.close()
+    await refresh_worlds()
+    ui.notify(t("create.done", name=name.strip()))
+    open_world(name.strip())
+
+
+def _idle_world_status(record: dict) -> str:
+    status = record.get("status")
+    if status == "completed":
+        return t("world.updated")
+    if status in ("failed", "stopped", "running"):
+        return t("world.interrupted", stage=sc.stage_name(record.get("stage", "")),
+                 error=record.get("error") or t("world.interrupted_no_error"))
+    return t("world.idle")
+
+
+def _refresh_world_controls(p, record: dict, issue: str | None) -> None:
+    """The World screen's buttons, every tick: cheap, file reads only."""
+    resumable = record.get("status") in ("failed", "stopped", "running")
+    built = bool(p and p.db.is_file())
+    ws_update_button.set_text(t("world.resume") if resumable else t("world.update") if built else t("world.build"))
+    ws_update_button.enabled = issue is None and not _world_running
+    ws_estimate_button.enabled = p is not None and not _world_running
+    ws_ready_label.set_text("" if _world_running else issue or t("world.billed"))
+    for field in (ws_folders, ws_layer):
+        field.enabled = not _world_running
+    ws_stop_button.set_visibility(_world_running)
+    ws_stop_button.enabled = not _world_stop_requested
+    ws_stop_button.set_text(t("world.stop") if _world_stage == 0 else t("world.stop_after_step"))
+
+
+def render_world_screen() -> None:
+    """Everything the World screen shows about the selected world."""
+    name = world_select.value
+    entry = world_registry.load_registry().get(name) if name else None
+    nav_world_button.set_visibility(entry is not None)
+    nav_world_button.set_text(name or "")
+    ws_none_label.set_visibility(entry is None)
+    ws_body.set_visibility(entry is not None)
+    if entry is None:
+        return
+    overview = manage.world_overview(name)
+    ws_title.set_text(name)
+    ws_info.clear()
+    with ws_info:
+        for line in ([t("world.notes", path=overview["notes"]), t("world.data", path=overview["data"])]
+                     if overview["notes"] else []) + sc.overview_lines(overview):
+            ui.label(line).classes("text-sm break-all")
+        if overview.get("sources"):
+            ui.label(t("world.sources", sources=", ".join(f"{path} ({layer})" for path, layer in overview["sources"]))) \
+                .classes("text-sm break-all")
+    folders = _vault_folders(Path(overview["notes"])) if overview["notes"] else {}
+    ws_folders.set_options(folders, value=[f for f in (ws_folders.value or []) if f in folders])
+    ws_estimate_label.set_text("")
+    ws_corrections_label.set_text(t("world.corrections", count=overview.get("corrections", 0)))
+    ws_orphaned.clear()
+    with ws_orphaned:
+        if overview.get("orphaned"):
+            ui.label(t("world.orphaned_title")).classes("text-sm font-semibold")
+            for row in overview["orphaned"]:
+                ui.label(f"#{row['id']} {row['summary']} — {row.get('problem') or ''}").classes("text-sm")
+    connected = manage.is_connected("claude")
+    ws_connect_label.set_text(t("world.connected") if connected else "")
+    ws_connect_button.set_visibility(not connected)
+    _refresh_readiness()
+
+
+async def do_world_estimate():
+    p = _paths(notify=False)
+    if p is None:
+        return
+    try:
+        plan = await run.io_bound(world_update.estimate, world_select.value, settings,
+                                  folders=list(ws_folders.value or []), layer=ws_layer.value, schemas=_ui_schemas(p))
+    except (ValueError, OSError) as e:
+        ws_estimate_label.set_text(str(e))
+        return
+    ws_estimate_label.set_text(sc.estimate_text(plan))
+
+
+async def do_connect():
+    try:
+        await run.io_bound(manage.connect, "claude")
+    except (ValueError, OSError) as e:
+        ui.notify(t("world.connect_failed", error=e), type="negative")
+        return
+    ui.notify(t("world.connect_done"))
+    render_world_screen()
+
+
+def _on_language_change() -> None:
+    if screen_panels.value == "worlds":
+        render_worlds()
+    render_world_screen()
+
+
+i18n.on_change(_on_language_change, owner=screen_panels)
+world_select.on_value_change(lambda: render_world_screen())
+
+
 ui.timer(2.0, refresh)  # immediate=True by default — fires once right away too
 ui.timer(0.1, _render_provider_sections, once=True)  # show the active provider's section, load its models
 ui.timer(0.1, do_mcp_check, once=True)  # one status check shortly after page load
 ui.timer(0.1, refresh_worlds, once=True)  # one registry read shortly after page load
 ui.timer(0.1, refresh_paths, once=True)  # show the derived layout (or the prompt for one)
+ui.timer(0.1, lambda: show_screen("worlds"), once=True)
 
 
 @nicegui_app.on_startup
@@ -2242,4 +2448,4 @@ async def _open_browser_unless_a_tab_is_already_watching():
     webbrowser.open(DASHBOARD_URL)
 
 
-ui.run(title="World Pipeline Control", host=HOST, port=PORT, reload=False, show=False)
+ui.run(title="World Index", host=HOST, port=PORT, reload=False, show=False)

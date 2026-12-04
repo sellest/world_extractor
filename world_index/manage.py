@@ -9,6 +9,7 @@ world, for agents and scripts. The dashboard calls the same functions.
     types                       the world's entity types
     types --init                copy the default types into the world, to edit
     fix ...                     manual corrections (see world_index.corrections)
+    connect                     add the world server to Claude Desktop / ChatGPT
 
 Paid commands: `update` without --estimate calls the configured models.
 """
@@ -27,7 +28,7 @@ from extraction_pipeline.providers import ProviderConfigError
 
 from . import corrections, query, render, update as world_update, worlds
 
-COMMANDS = ("worlds", "create", "update", "types", "fix")
+COMMANDS = ("worlds", "create", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
 
 
@@ -41,6 +42,9 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
     p.add_argument("--source", action="append", default=[], metavar="DIR[=LAYER]",
                    help="another result/ folder to build from, e.g. a player journal's (repeatable)")
     p.add_argument("--replace", action="store_true", help="overwrite a world of the same name")
+
+    p = sub.add_parser("connect", help="add the world server to Claude Desktop (or ChatGPT) — restart it after")
+    p.add_argument("--client", choices=("claude", "chatgpt"), default="claude")
 
     p = sub.add_parser("update", parents=[common_sub],
                        help="extract new or changed notes and rebuild the world (calls paid models)")
@@ -102,41 +106,110 @@ def _settings(args):
     return load_settings(config, vault_path=Path("."), output_path=Path("."))
 
 
+def world_overview(name: str) -> dict:
+    """What a person wants to see about a world at a glance: where it lives,
+    whether it is built, how its last update ended, its size, and how many
+    corrections no longer match anything. File reads only."""
+    entry = worlds.load_registry()[name]
+    paths = worlds.entry_paths(entry)
+    if paths is None:
+        return {"name": name, "notes": None, "data": None, "db": str(entry), "built": Path(entry).is_file()}
+    state = world_update.load_state(paths)
+    overview = {
+        "name": name, "notes": str(paths.vault), "data": str(paths.out), "db": str(paths.db),
+        "built": paths.db.is_file(), "last_completed": state.get("last_completed"),
+        "last_status": state.get("status"), "last_error": state.get("error"),
+        "sources": [(str(p), layer) for p, layer in worlds.entry_sources(entry)[1:]],
+        "entities": None, "facts": None, "corrections": 0, "orphaned": [],
+    }
+    if overview["built"]:
+        conn = sqlite3.connect(f"{paths.db.as_uri()}?mode=ro", uri=True)
+        try:
+            overview["entities"] = conn.execute("SELECT COUNT(*) FROM entities WHERE inferred = 0").fetchone()[0]
+            overview["facts"] = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
+            rows = corrections.statuses(conn, paths.db)
+        except sqlite3.Error as e:  # built by an older version: the next update rebuilds it
+            overview["db_error"] = str(e)
+            return overview
+        finally:
+            conn.close()
+        overview["corrections"] = len(rows)
+        overview["orphaned"] = [r for r in rows if r["status"] == "orphaned"]
+    return overview
+
+
+def create_world(name: str, notes: Path, out: Path, sources: list[dict] | None = None,
+                 replace: bool = False) -> None:
+    """Registers a world, or raises ValueError saying what is wrong."""
+    name = name.strip()
+    if not name:
+        raise ValueError("give the world a name")
+    if name in worlds.load_registry() and not replace:
+        raise ValueError(f"a world called {name!r} exists; pass --replace to overwrite it")
+    if not Path(notes).is_dir():
+        raise ValueError(f"no notes folder at {notes}")
+    for source in sources or []:
+        if source.get("layer", CANON) not in EXTRACTABLE_LAYERS:
+            raise ValueError(f"unknown layer {source['layer']!r} for {source['path']}")
+    Path(out).mkdir(parents=True, exist_ok=True)
+    worlds.add_world(name, Path(notes).resolve(), Path(out).resolve(), sources)
+
+
+def connect(client: str = "claude", config_path: Path | None = None) -> Path:
+    """Adds the world MCP server — one for every registered world — to the
+    desktop app's config, keeping a .bak of the old one. Returns the config
+    file written. The app must be restarted to pick it up."""
+    from extraction_pipeline.control import mcp_setup
+
+    if client not in mcp_setup.CLIENTS:
+        raise ValueError(f"unknown client {client!r}; use one of {', '.join(mcp_setup.CLIENTS)}")
+    path = config_path or mcp_setup.default_config_path(client)
+    mcp_setup.install(path, mcp_setup.build_world_server_entry(None), client)
+    return path
+
+
+def is_connected(client: str = "claude", config_path: Path | None = None) -> bool:
+    from extraction_pipeline.control import mcp_setup
+
+    path = config_path or mcp_setup.default_config_path(client)
+    return mcp_setup.describe_status(path, mcp_setup.build_world_server_entry(None), client)["world_present"]
+
+
 def cmd_worlds(args) -> int:
     registered = worlds.load_registry()
     if not registered:
         print("no worlds registered — add one with `create`")
         return 0
-    for name, entry in sorted(registered.items()):
-        paths = worlds.entry_paths(entry)
-        if paths is None:
-            print(f"- {name}: database {entry} (no notes folder recorded)")
+    for name in sorted(registered):
+        o = world_overview(name)
+        if o["notes"] is None:
+            print(f"- {name}: database {o['db']} (no notes folder recorded)")
             continue
-        state = world_update.load_state(paths)
-        built = "built" if paths.db.is_file() else "not built yet"
-        last = f", last update {state['last_completed']}" if state.get("last_completed") else ""
-        pending = f", last run {state['status']}: {state.get('error')}" if state.get("status") in (
+        built = ("not built yet" if not o["built"] else f"database unreadable ({o['db_error']})" if o.get("db_error")
+                 else f"built: {o['entities']} entities, {o['facts']} facts")
+        last = f", last update {o['last_completed']}" if o["last_completed"] else ""
+        pending = f", last run {o['last_status']}: {o['last_error']}" if o["last_status"] in (
             "failed", "stopped", "running") else ""
-        print(f"- {name}: notes {paths.vault}, data {paths.out} — {built}{last}{pending}")
+        orphaned = f", {len(o['orphaned'])} corrections no longer match" if o["orphaned"] else ""
+        print(f"- {name}: notes {o['notes']}, data {o['data']} — {built}{last}{pending}{orphaned}")
     return 0
 
 
 def cmd_create(args) -> int:
-    if args.name in worlds.load_registry() and not args.replace:
-        return _fail(f"a world called {args.name!r} exists; pass --replace to overwrite it")
-    if not args.notes.is_dir():
-        return _fail(f"no notes folder at {args.notes}")
     sources = []
     for raw in args.source:
         path, _, layer = raw.rpartition("=")
         if not path:
             path, layer = raw, CANON
-        if layer not in EXTRACTABLE_LAYERS:
-            return _fail(f"unknown layer {layer!r} in --source {raw!r}")
         sources.append({"path": Path(path), "layer": layer})
-    args.out.mkdir(parents=True, exist_ok=True)
-    worlds.add_world(args.name, args.notes.resolve(), args.out.resolve(), sources)
+    create_world(args.name, args.notes, args.out, sources, replace=args.replace)
     print(f"registered {args.name!r}: notes {args.notes.resolve()}, data {args.out.resolve()}")
+    return 0
+
+
+def cmd_connect(args) -> int:
+    path = connect(args.client)
+    print(f"added the world server to {path} — restart the app to pick it up")
     return 0
 
 
@@ -241,7 +314,7 @@ def cmd_fix(args) -> int:
 
 def run(args) -> int:
     handlers = {"worlds": cmd_worlds, "create": cmd_create, "update": cmd_update, "types": cmd_types,
-                "fix": cmd_fix}
+                "fix": cmd_fix, "connect": cmd_connect}
     try:
         return handlers[args.command](args)
     except (ValueError, worlds.WorldLookupError, ProviderConfigError) as e:
