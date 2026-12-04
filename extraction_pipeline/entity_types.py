@@ -49,6 +49,7 @@ class FieldSpec:
     link: tuple[str, ...] = ()
     edge: str | None = None
     observe: bool = True
+    describe: str | None = None
 
     @property
     def is_list(self) -> bool:
@@ -66,6 +67,8 @@ class FieldSpec:
             data["edge"] = self.edge
         if not self.observe:
             data["observe"] = False
+        if self.describe:
+            data["describe"] = self.describe
         return data
 
     @property
@@ -256,7 +259,7 @@ def _parse_field(where: str, name: str, raw: Any, title: str | None) -> FieldSpe
         raise ValueError(f"{where}: use a lowercase identifier that isn't one of {sorted(_RESERVED)}")
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: expected a mapping such as {{type: text}}")
-    unknown = set(raw) - {"type", "values", "required", "link", "edge", "observe"}
+    unknown = set(raw) - {"type", "values", "required", "link", "edge", "observe", "describe"}
     if unknown:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
     field_type = raw.get("type")
@@ -277,8 +280,11 @@ def _parse_field(where: str, name: str, raw: Any, title: str | None) -> FieldSpe
         raise ValueError(f"{where}: `edge` is only for a `link` field")
     if raw.get("required") and field_type == "list":
         raise ValueError(f"{where}: a list can't be required (it can always be empty)")
+    describe = raw.get("describe")
+    if describe is not None and not isinstance(describe, str):
+        raise ValueError(f"{where}: `describe` must be text")
     return FieldSpec(name=name, type=field_type, values=values, required=bool(raw.get("required", False)),
-                     link=link, edge=edge, observe=bool(raw.get("observe", True)))
+                     link=link, edge=edge, observe=bool(raw.get("observe", True)), describe=describe or None)
 
 
 def load(path: Path) -> Registry:
@@ -367,7 +373,8 @@ def _describe_field(spec: FieldSpec) -> str:
         what += " — the exact name(s) of " + " or ".join(spec.link) + " as written in the note"
     need = "always fill it in" if spec.required else ("empty list if not stated" if spec.is_list
                                                      else "null if not stated")
-    return f"- `{spec.name}`: {what} ({need})."
+    meaning = f" {spec.describe.strip()}" if spec.describe else ""
+    return f"- `{spec.name}`: {what} ({need}).{meaning}"
 
 
 def _render_prompt(template: str, entity_type: EntityType) -> str:

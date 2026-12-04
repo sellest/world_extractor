@@ -51,6 +51,9 @@ TOOLS = [
     # corrections: the only tools that write
     "delete_fact", "add_fact", "set_field", "rename_entity", "change_kind", "delete_entity",
     "list_corrections", "undo_correction",
+    # entity types: what the world extracts
+    "type_guide", "list_types", "preview_type", "add_type", "update_type", "set_type_enabled", "remove_type",
+    "estimate_type", "try_type",
 ]
 
 
