@@ -42,7 +42,7 @@ class Report:
 
 def _quote_records(entity: dict) -> list[dict]:
     """Every quote-bearing record on an entity: the `facts` list plus a
-    top-level `quote` (threads and relationships carry one of those)."""
+    top-level `quote` (events and relationships carry one of those)."""
     records = [f for f in (entity.get("facts") or []) if isinstance(f, dict)]
     if isinstance(entity.get("quote"), dict):
         records.append(entity["quote"])

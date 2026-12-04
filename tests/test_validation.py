@@ -262,7 +262,7 @@ def test_a_sentence_that_merely_contains_a_link_or_colon_is_kept(quote):
 
 
 def test_an_entity_whose_only_evidence_is_a_heading_is_dropped():
-    # events/threads/relationships carry one required `quote`: if that's a
+    # events/relationships carry one required `quote`: if that's a
     # heading, nothing is left to stand on.
     entities = [
         {"summary": "Бой на болотах", "quote": "# 8. На болотах"},

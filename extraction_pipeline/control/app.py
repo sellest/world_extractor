@@ -51,11 +51,9 @@ WORLD_HEADER = "World"
 
 
 def _ui_schemas(p: world_registry.WorldPaths | None) -> list[str]:
-    """The passes the dashboard runs for a world: its entity types, without
-    `threads` — hidden from the dashboard since 2026-10-06. Threads already
-    extracted are still combined into the database."""
+    """The passes the dashboard runs for a world: its entity types."""
     registry = entity_types.for_output(p.out) if p else entity_types.defaults()
-    return [schema for schema in registry.schemas if schema != "threads"]
+    return list(registry.schemas)
 
 
 def _reference_fields(p: world_registry.WorldPaths) -> tuple[str, ...]:
@@ -1191,8 +1189,8 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                 ui.label(
                                     "For checking what actually landed in the database after a rebuild — real "
                                     "questions are easier to ask in the Claude desktop app (see MCP Setup). "
-                                    "The same 9 world_index CLI commands (who, facts, search, related, "
-                                    "threads, timeline, where, unexecuted, list), run straight against "
+                                    "The same 8 world_index CLI commands (who, facts, search, related, "
+                                    "timeline, where, unexecuted, list), run straight against "
                                     "world.db. Use \"list\" to browse entities when you don't have an exact "
                                     "name to search for; give Id instead of Name to resolve a specific "
                                     "candidate from an earlier result."
@@ -1207,7 +1205,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                     "id": ui.number("Id (skip Name, resolve directly)", value=None),
                                     "text": ui.input("Search text"),
                                     "kind": ui.select(
-                                        {None: "(any)", "character": "character", "location": "location", "event": "event", "thread": "thread"},
+                                        {None: "(any)", "character": "character", "location": "location", "item": "item", "faction": "faction", "event": "event"},
                                         label="Kind", value=None,
                                     ),
                                     "layer": ui.select(
@@ -1219,15 +1217,12 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                                     "offset": ui.number("Offset (skip this many — next page)", value=0, format="%d"),
                                     "since": ui.input("Since (episode order)"),
                                     "depth": ui.number("Depth", value=1, format="%d"),
-                                    "status": ui.input("Status"),
-                                    "stale_since": ui.input("Stale since (episode order)"),
                                     "entity": ui.input("Entity (optional filter)"),
                                     "entity_id": ui.number("Entity id (optional filter, instead of Entity)", value=None),
                                     "from_": ui.input("From (episode order)"),
                                     "to": ui.input("To (episode order)"),
                                     "quiet": ui.checkbox("Quiet (omit quote text)"),
                                     "positions": ui.checkbox("Show chunk:offset keys"),
-                                    "unverified": ui.checkbox("Include threads whose quote isn't in the note"),
                                 }
                                 q_json_checkbox = ui.checkbox("Raw JSON (matches --json)")
 

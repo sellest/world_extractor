@@ -243,7 +243,7 @@ def verify_quotes(
             position = locate(entity["quote"])
             reason = metadata_reason(entity["quote"], position)
             if reason:
-                # The quote IS the evidence for an event/thread/relation,
+                # The quote IS the evidence for an event/relation,
                 # and it is a required field — an entity whose only
                 # evidence is a heading or a frontmatter line has nothing
                 # left to stand on, so it goes rather than entering the

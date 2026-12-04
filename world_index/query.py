@@ -137,14 +137,6 @@ def _exclude_inferred(conn: sqlite3.Connection, include: bool, alias: str = "e")
     return f" AND {alias}.inferred = 0"
 
 
-def _verified_expr(conn: sqlite3.Connection, alias: str = "") -> str:
-    """An expression yielding the verified flag — a literal 1 on a
-    database built before the column existed, so it composes inside
-    MIN()/SELECT the same way either way."""
-    prefix = f"{alias}." if alias else ""
-    return f"{prefix}verified" if _has_verified(conn) else "1"
-
-
 def _resolve(
     conn: sqlite3.Connection, name: str | None, id: int | None, kind: str | None, layer: str | None,
 ) -> list[sqlite3.Row]:
@@ -470,41 +462,6 @@ def related(
     page, more = _page(results, limit, offset)
     return {"found": True, "ambiguous": False, "entity": dict(entity),
             "results": page, "truncated": more, "total": len(results), "offset": offset}
-
-
-def threads(conn: sqlite3.Connection, status: str | None = None, stale_since: str | None = None,
-            limit: int = 20, offset: int = 0, include_unverified: bool = False) -> dict:
-    """Open questions, plot hooks and debts.
-
-    A thread's quote IS its evidence — "this is unresolved" with a quote
-    that isn't in the note it cites says nothing. So by default a thread
-    whose quote failed verbatim verification is left out; pass
-    `include_unverified` to see them (they stay in the database either
-    way, and are marked as unverified when shown)."""
-    verified = _verified_expr(conn, "f")
-    sql = (
-        "SELECT e.id, e.canonical_name, "
-        "       (SELECT value FROM observations WHERE entity_id = e.id AND field = 'status') AS status, "
-        "       (SELECT f.note_path FROM facts f WHERE f.entity_id = e.id ORDER BY f.episode_order IS NULL, f.episode_order LIMIT 1) AS note_path, "
-        "       (SELECT f.episode_order FROM facts f WHERE f.entity_id = e.id ORDER BY f.episode_order IS NULL, f.episode_order LIMIT 1) AS episode_order, "
-        "       (SELECT f.layer FROM facts f WHERE f.entity_id = e.id LIMIT 1) AS layer, "
-        f"       (SELECT MIN({verified}) FROM facts f WHERE f.entity_id = e.id) AS verified "
-        "FROM entities e WHERE e.kind = 'thread'"
-    )
-    rows = conn.execute(sql).fetchall()
-    filtered = [dict(r) for r in rows]
-    if not include_unverified:
-        # MIN over the thread's facts: a thread with no verified quote at
-        # all is the one being dropped, not one that merely has a weak
-        # second citation.
-        filtered = [r for r in filtered if r["verified"] != 0]
-    if status:
-        filtered = [r for r in filtered if r["status"] == status]
-    if stale_since:
-        filtered = [r for r in filtered if (r["episode_order"] or "") <= stale_since]
-    filtered.sort(key=lambda r: (r["episode_order"] is not None, r["episode_order"]))
-    page, more = _page(filtered, limit, offset)
-    return {"results": page, "truncated": more, "total": len(filtered), "offset": offset}
 
 
 def _written_order(row: dict) -> tuple:

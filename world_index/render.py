@@ -381,20 +381,6 @@ def render_related(result: dict, name: str) -> str:
     return "\n".join(lines)
 
 
-def render_threads(result: dict) -> str:
-    if not result["results"]:
-        return NO_MATCHES
-    items = []
-    for r in result["results"]:
-        link = f"{_note_link(r['note_path'])} {_layer_tag(r['layer'])}" if r["note_path"] else ""
-        # Only shown at all when explicitly asked for — and then marked,
-        # because the quote behind it isn't in the note it cites.
-        mark = " [unverified]" if r.get("verified") == 0 else ""
-        items.append(f"- {r['canonical_name']} [{r['status'] or 'unknown'}]{mark} — {link}")
-    lines = ["# Threads", "", *_dedup(items)]
-    return "\n".join(_budget_lines(lines, result["truncated"], result.get("total"), result.get("offset", 0)))
-
-
 def render_timeline(result: dict, name: str | None = None, *, positions: bool = False) -> str:
     early = _early(result, name)
     if early is not None:

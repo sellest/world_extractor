@@ -38,7 +38,7 @@ or believes it, not that it happened. When the two layers disagree, say so —
 "the notes say X; the players' journal claims Y" — rather than merging them
 into one answer.
 
-**Kinds:** `character`, `location`, `item`, `faction`, `event`, `thread`.
+**Kinds:** `character`, `location`, `item`, `faction`, `event`.
 
 **Paging** — a page can end well short of `--limit` because of the token cap;
 the footer says where it stopped and which `--offset` continues from there.
@@ -73,11 +73,11 @@ row shows `[id N]`, useful for finding an entity to then pass to `who`/`facts`
 via `--id`:
 
 ```
-$ python -m world_index.cli list --kind thread --limit 5
-# Entities (thread)
+$ python -m world_index.cli list --kind faction --limit 5
+# Entities (faction)
 
-- Кто такой Незнакомец? (thread) [id 118] — 3 fact(s)
-- Заговор раскрыт (thread) [id 119] — 7 fact(s)
+- Культ Дракона (faction) [id 118] — 3 fact(s)
+- Арфисты (faction) [id 119] — 7 fact(s)
 … showing 1-5 of 41 — next page: offset 5
 ```
 
@@ -195,27 +195,6 @@ note has separate `### Layer: canon` / `### Layer: account` groups. Exact
 duplicates within one layer collapse across notes, with additional sources
 shown as `also [[note]]`; different quotes or directions remain separate. Paging offsets
 count source rows, including collapsed duplicates, not headings.
-
-### threads — open questions / mysteries / plot threads
-
-```
-$ python -m world_index.cli threads --status open --limit 4
-# Threads
-
-- Какова мотивация Северина? [open] — [[chapters/Архив/Загадки без ответа.md]] (canon)
-… showing 1-N of M — next page: offset N
-```
-
-Flags: `--status` (e.g. `open`, `resolved`), `--stale-since EPISODE`, `--limit`,
-`--offset`, `--unverified`.
-
-**A thread's quote is its only evidence**, so threads whose quote could not be
-found verbatim in the note they cite are left out by default — the claim "this
-is unresolved" is worth nothing without a citation that checks out. On Tyranny
-that hides 269 of 1603. `--unverified` (desktop app: `unverified=true`) brings
-them back, each marked `[unverified]`: treat those as the extractor's wording,
-not the notes'. Use it when a search comes up empty and you want to know whether
-something was recorded at all.
 
 ### timeline — events in reading order
 
@@ -370,7 +349,7 @@ merging answers into a chronology.
 - `--json` — raw dict instead of Markdown; use to get an entity's full
   observation list, or to script.
 - `--limit N` — default 20. Output is also capped at ~1500 tokens, and that cap
-  usually trips first: with 1334 threads, `--limit 500` still returns ~44 lines,
+  usually trips first: with 1334 events, `--limit 500` still returns ~44 lines,
   and raising the limit further changes nothing.
 - `--offset N` — skip the first N results. The last line reports the window
   actually shown and the offset to continue from — `… showing 1-44 of 1581 —

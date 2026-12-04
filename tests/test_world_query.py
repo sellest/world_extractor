@@ -33,12 +33,9 @@ def conn(tmp_path: Path) -> sqlite3.Connection:
         {"summary": "Совет на рассвете", "participants": ["Каладвен"], "location": None,
          "time_marker": "на рассвете", "anchor": None, "absolute_date": None,
          "facts": [], "quote": _quote("Совет собрался на рассвете", "chapters/01. Совет/01. Собрание.md")},
-    ])
-    _write(d / "threads.json", [
-        {"description": "Кто такой Незнакомец?", "kind": "mystery", "raised_by": "Мира", "involves": [],
-         "status": "open", "quote": _quote("Никто не знает, откуда он", "chapters/01. Совет/01. Собрание.md")},
-        {"description": "Заговор раскрыт", "kind": "mystery", "raised_by": None, "involves": [],
-         "status": "resolved", "quote": _quote("Заговор был раскрыт", "chapters/02. Война/01. Битва.md")},
+        {"summary": "Заговор раскрыт", "participants": [], "location": None,
+         "time_marker": None, "anchor": None, "absolute_date": None,
+         "facts": [], "quote": _quote("Заговор был раскрыт", "chapters/02. Война/01. Битва.md")},
     ])
     _write(d / "relationships.json", [
         {"from": "Каладвен", "to": "Мира", "nature": "знакомы",
@@ -71,7 +68,7 @@ def test_who_not_found(conn):
 
 
 def test_who_and_facts_find_an_event_by_its_exact_name(conn):
-    # regression: events/threads previously never got an alias row for
+    # regression: events previously never got an alias row for
     # their own name, so search() could find them but who/facts couldn't.
     result = q.who(conn, "Совет на рассвете")
     assert result["found"] and not result["ambiguous"]
@@ -107,7 +104,7 @@ def test_facts_for_offset_returns_the_next_page(conn):
     assert second["offset"] == 1
 
 
-def test_list_and_threads_page_without_repeating_or_skipping(conn):
+def test_list_pages_without_repeating_or_skipping(conn):
     every = q.list_entities(conn, limit=1000)["results"]
     assert len(every) > 2
     paged = []
@@ -165,7 +162,7 @@ def test_search_reranks_or_results_by_number_of_terms_matched(tmp_path: Path):
             _quote("Культ дракона поклоняется Тиамат", "chapters/01. X/03. Y.md"),
         ]},
     ])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -189,7 +186,7 @@ def test_ambiguous_candidates_carry_fact_count_and_last_appearance(tmp_path: Pat
     _write(d / "locations.json", [
         {"name": "Двойник", "aliases": [], "source_names": ["Двойник"], "type": "город", "facts": []},
     ])
-    for schema in ["events", "threads", "relationships"]:
+    for schema in ["events", "relationships"]:
         _write(d / f"{schema}.json", [])
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -215,7 +212,7 @@ def test_layer_narrows_one_shared_entity_to_one_sides_facts(tmp_path: Path):
          "facts": [_quote("Игрокская запись", "full_document.md")]},
     ])
     for base in (m, p):
-        for schema in ["locations", "events", "threads", "relationships"]:
+        for schema in ["locations", "events", "relationships"]:
             _write(base / f"{schema}.json", [])
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -256,7 +253,7 @@ def test_id_finishes_a_disambiguation_without_re_triggering_it(tmp_path: Path):
     _write(d / "locations.json", [
         {"name": "Двойник", "aliases": [], "source_names": ["Двойник"], "type": "город", "facts": []},
     ])
-    for schema in ["events", "threads", "relationships"]:
+    for schema in ["events", "relationships"]:
         _write(d / f"{schema}.json", [])
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -325,7 +322,7 @@ def test_list_entities_filters_by_layer(tmp_path: Path):
          "facts": [_quote("Из игрокского журнала", "full_document.md")]},
     ])
     for base in (m, p):
-        for schema in ["locations", "events", "threads", "relationships"]:
+        for schema in ["locations", "events", "relationships"]:
             _write(base / f"{schema}.json", [])
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -353,7 +350,7 @@ def test_kind_disambiguates_a_name_that_is_both_a_character_and_a_location(tmp_p
         {"name": "Тень", "aliases": [], "source_names": ["Тень"], "type": "district",
          "parent_location": None, "facts": [_quote("В районе темно даже днём", "chapters/01. X/01. Y.md")]},
     ])
-    for schema in ["events", "threads", "relationships"]:
+    for schema in ["events", "relationships"]:
         _write(d / f"{schema}.json", [])
 
     conn = sqlite3.connect(":memory:")
@@ -394,7 +391,6 @@ def _long_note_conn(tmp_path: Path) -> sqlite3.Connection:
         {"summary": "Отъезд", "participants": [], "location": None, "time_marker": None,
          "anchor": None, "absolute_date": None, "facts": [], "quote": at("Они уехали на рассвете", 950)},
     ])
-    _write(d / "threads.json", [])
     _write(d / "relationships.json", [])
 
     out = tmp_path / "world.db"
@@ -517,64 +513,6 @@ def test_name_search_respects_the_kind_filter(conn):
 
 def test_searching_something_absent_matches_no_names(conn):
     assert q.search(conn, "Никтотакогонет")["entities"] == []
-
-
-# ---------------- a thread's quote is its only evidence ----------------
-
-def _threads_conn(tmp_path: Path) -> sqlite3.Connection:
-    """Two threads: one quoting the note, one whose quote isn't in it."""
-    d = tmp_path / "canon"
-    _write(d / "threads.json", [
-        {"description": "Где физически Бахамут", "kind": "mystery", "status": "open",
-         "quote": {"quote": "Где физически Бахамут", "verified": True,
-                   "note_path": "chapters/01. X/01. Y.md", "chunk_index": 0}},
-        {"description": "Судьба Игнаракса", "kind": "mystery", "status": "open",
-         "quote": {"quote": "Судьба Игнаракса... возьмут", "verified": False,
-                   "note_path": "chapters/01. X/01. Y.md", "chunk_index": 0}},
-    ])
-    for schema in ["characters", "locations", "events", "relationships"]:
-        _write(d / f"{schema}.json", [])
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    build(conn, [(d, "canon")])
-    return conn
-
-
-def test_threads_leave_out_a_quote_that_isnt_in_the_note(tmp_path):
-    conn = _threads_conn(tmp_path)
-    result = q.threads(conn)
-    assert [r["canonical_name"] for r in result["results"]] == ["Где физически Бахамут"]
-    assert result["total"] == 1
-
-
-def test_asking_for_them_brings_them_back_marked(tmp_path):
-    from world_index import render
-    conn = _threads_conn(tmp_path)
-    result = q.threads(conn, include_unverified=True)
-    assert len(result["results"]) == 2
-
-    out = render.render_threads(result)
-    assert "Судьба Игнаракса [open] [unverified]" in out
-    assert "Где физически Бахамут [open] —" in out  # the verified one carries no marker
-
-
-def test_the_verification_flag_survives_into_the_database(tmp_path):
-    conn = _threads_conn(tmp_path)
-    flags = {r[0]: r[1] for r in conn.execute(
-        "SELECT quote, verified FROM facts ORDER BY quote")}
-    assert flags == {"Где физически Бахамут": 1, "Судьба Игнаракса... возьмут": 0}
-
-
-def test_threads_still_answer_from_a_database_built_before_the_flag(tmp_path):
-    # Same contract as the position column: older databases know nothing
-    # about verification and must answer rather than raise.
-    conn = _threads_conn(tmp_path)
-    conn.execute("ALTER TABLE facts DROP COLUMN verified")
-    conn.commit()
-
-    result = q.threads(conn)
-    assert len(result["results"]) == 2  # nothing known against either, so nothing hidden
-    assert all(r["verified"] == 1 for r in result["results"])
 
 
 # ---------------- reference-only entities stay out of the way ----------------

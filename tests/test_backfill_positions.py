@@ -131,7 +131,7 @@ def test_a_missing_note_is_skipped(tmp_path, settings):
 
 
 def test_a_top_level_quote_gets_a_position_too(tmp_path, settings):
-    # threads and relationships carry `quote` instead of a `facts` list.
+    # events and relationships carry `quote` instead of a `facts` list.
     vault, process, path = _world(tmp_path)
     envelope = json.loads(path.read_text(encoding="utf-8"))
     envelope["entities"] = [{"description": "t", "quote": {"quote": "Ганс пришёл первым", "verified": True}}]

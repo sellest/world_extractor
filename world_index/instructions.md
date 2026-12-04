@@ -51,9 +51,6 @@ describe the same entity; a layer difference does not make it a different person
 - `related`: inspect relationship edges, preserving their direction and source.
 - `where`: find notes mentioning an entity. This identifies source notes, not
   necessarily the entity's physical location.
-- `threads`: inspect unresolved questions or plot threads. Unverified threads
-  are hidden by default; if requested, identify them as extractor wording until
-  checked against their notes.
 - `timeline`: retrieve events in source reading order. Scope it to an entity or
   chapter range when useful.
 - `unexecuted`: inspect plan-layer facts without a matching canon fact. Empty

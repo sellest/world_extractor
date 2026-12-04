@@ -44,7 +44,7 @@ def test_mcp_initialization_supplies_shared_instructions():
 
 TOOLS = [
     "list_worlds", "select_world", "list_entities",
-    "who", "facts", "search", "related", "threads", "timeline", "where",
+    "who", "facts", "search", "related", "timeline", "where",
     "note_context", "read_note", "neighbors",
     "lore_search", "lore_page",   # published lore, not this world — no world= arg
     "unexecuted",
@@ -66,7 +66,7 @@ def _build_db(tmp_path: Path, subdir: str, name: str = "Каладвен") -> Pa
          "facts": [{"quote": "Капитан отряда", "verified": True,
                     "note_path": "chapters/01. Совет/01. Собрание.md", "chunk_index": 0}]},
     ])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     out = tmp_path / subdir / "world.db"
     conn = sqlite3.connect(out)

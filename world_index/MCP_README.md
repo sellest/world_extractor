@@ -1,7 +1,7 @@
 # world_index MCP server
 
-Exposes the eight world queries (`who`, `facts`, `search`, `related`,
-`threads`, `timeline`, `where`, `unexecuted`), the three source-checking
+Exposes the seven world queries (`who`, `facts`, `search`, `related`,
+`timeline`, `where`, `unexecuted`), the three source-checking
 tools (`neighbors`, `note_context`, `read_note`), `list_entities` (browse
 without already knowing a name), `list_worlds`/`select_world`, and two
 published-lore lookups (`lore_search`, `lore_page`), and the correction tools

@@ -66,12 +66,6 @@ def canon_dir(tmp_path: Path) -> Path:
             "quote": _quote("Совет собрался на рассвете", "chapters/01. Совет/01. Собрание.md"),
         },
     ])
-    _write(d / "threads.json", [
-        {
-            "description": "Кто такой Незнакомец?", "kind": "mystery", "raised_by": "Мира", "involves": ["Каладвен"],
-            "status": "open", "quote": _quote("Никто не знает, откуда он", "chapters/01. Совет/01. Собрание.md"),
-        },
-    ])
     _write(d / "relationships.json", [
         {"from": "Каладвен", "to": "Мира", "nature": "знакомы",
          "quote": _quote("Они давно знакомы", "chapters/01. Совет/01. Собрание.md")},
@@ -86,7 +80,7 @@ def account_dir(tmp_path: Path) -> Path:
         {"name": "Каладвен", "aliases": [], "source_names": ["Каладвен"], "role": "капитан",
          "facts": [_quote("Она моя подруга", "full_document.md")]},
     ])
-    for schema in ["locations", "events", "threads", "relationships"]:
+    for schema in ["locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     return d
 
@@ -96,14 +90,14 @@ def test_build_populates_all_tables(canon_dir: Path):
     report = build(conn, [(canon_dir, "canon")])
 
     assert report["row_counts"]["notes"] == 1
-    assert report["row_counts"]["entities"] == 6  # Каладвен, Мира, Невервинтер, event, thread, +1 singleton (Незнакомец)
+    assert report["row_counts"]["entities"] == 5  # Каладвен, Мира, Невервинтер, event, +1 singleton (Незнакомец)
     assert report["sources"][0]["counts"] == {
         "characters": 2, "locations": 1, "items": 0, "factions": 0,
-        "events": 1, "threads": 1, "relationships": 1}
+        "events": 1, "relationships": 1}
 
 
-def test_events_and_threads_get_an_alias_row_for_their_own_name(canon_dir: Path):
-    # Without it, an event/thread is findable by search() (which joins
+def test_events_get_an_alias_row_for_their_own_name(canon_dir: Path):
+    # Without it, an event is findable by search() (which joins
     # entities straight off facts) but not by resolve_name's exact-alias
     # match — the exact "found it in search, but who/facts says no matches"
     # bug this guards against.
@@ -117,12 +111,6 @@ def test_events_and_threads_get_an_alias_row_for_their_own_name(canon_dir: Path)
     ).fetchone()
     assert event_alias is not None
     assert event_alias["normalized"] == normalize_name("Совет собирается")
-
-    thread_alias = conn.execute(
-        "SELECT a.normalized FROM aliases a JOIN entities e ON e.id = a.entity_id "
-        "WHERE e.kind = 'thread' AND e.canonical_name = 'Кто такой Незнакомец?'"
-    ).fetchone()
-    assert thread_alias is not None
 
 
 def test_unresolved_participant_becomes_singleton_and_is_reported(canon_dir: Path):
@@ -291,7 +279,6 @@ def test_relationship_with_no_note_path_is_skipped_not_guessed(tmp_path: Path):
     _write(d / "characters.json", [])
     _write(d / "locations.json", [])
     _write(d / "events.json", [])
-    _write(d / "threads.json", [])
     _write(d / "relationships.json", [{"from": "A", "to": "B", "nature": "?", "quote": None}])
 
     conn = sqlite3.connect(":memory:")
@@ -419,7 +406,7 @@ def _items_dir(tmp_path: Path) -> Path:
         {"name": "Невервинтер", "aliases": [], "source_names": ["Невервинтер"], "type": "settlement",
          "parent_location": None, "facts": [_quote("Город у моря", "chapters/01. Совет/01. Собрание.md")]},
     ])
-    for schema in ["events", "threads", "relationships"]:
+    for schema in ["events", "relationships"]:
         _write(d / f"{schema}.json", [])
     return d
 
@@ -484,7 +471,7 @@ def _factions_dir(tmp_path: Path) -> Path:
          "type": "building", "parent_location": None,
          "facts": [_quote("Колодец Дракона в горах", "chapters/01. Совет/01. Собрание.md")]},
     ])
-    for schema in ["items", "events", "threads", "relationships"]:
+    for schema in ["items", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
     return d
 
@@ -540,7 +527,7 @@ def test_an_item_held_by_a_faction_links_to_that_faction(tmp_path: Path):
          "kind": "artifact", "held_by": "Дозорный орден", "located_at": None,
          "facts": [_quote("Драакхорн зовёт драконов", "chapters/03. Разлом/01. Суд.md")]},
     ])
-    for schema in ["characters", "locations", "events", "threads", "relationships"]:
+    for schema in ["characters", "locations", "events", "relationships"]:
         _write(d / f"{schema}.json", [])
 
     conn = sqlite3.connect(":memory:")
@@ -628,7 +615,7 @@ def _refs_dir(tmp_path: Path) -> Path:
          "facts": [], "quote": {"quote": "Совет собрался", "note_path": "chapters/04. Неронвейн/04. Неронвейн.md",
                                 "verified": True}},
     ])
-    for schema in ["locations", "items", "factions", "threads", "relationships"]:
+    for schema in ["locations", "items", "factions", "relationships"]:
         _write(d / f"{schema}.json", [])
     return d
 
@@ -661,7 +648,7 @@ def test_extraction_outranks_a_bare_reference_across_folders(tmp_path: Path):
         {"name": "Астарион", "aliases": [], "source_names": ["Астарион"], "role": "вампир",
          "facts": [_quote("Астарион был вампиром", "chapters/04. Неронвейн/04. Неронвейн.md")]},
     ])
-    for schema in ["locations", "items", "factions", "events", "threads", "relationships"]:
+    for schema in ["locations", "items", "factions", "events", "relationships"]:
         _write(b / f"{schema}.json", [])
 
     conn = sqlite3.connect(":memory:")
