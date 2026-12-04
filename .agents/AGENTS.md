@@ -68,7 +68,9 @@ qwen/                    ← всегда main без изменений: тол
 
 - **Окружение.** `uv run …` в рабочей копии сам создаёт её собственный `.venv`. Локального
   `extraction_pipeline/config.local.yaml` там нет: дашборд создаст его из `config.yaml` по умолчанию.
-- **Тесты:** `uv run pytest -q`. CI гоняет их на Windows, macOS и Linux с Python 3.10 и 3.14.
+- **Тесты:** `uv run pytest -q`. CI гоняет их на каждый PR и после мержа в `main`: Linux с Python 3.10 и 3.14,
+  Windows с 3.14. macOS (3.10 и 3.14) — только вручную (`gh workflow run Tests`) и раз в неделю: его минуты
+  дорогие. Новый push в ту же ветку отменяет недоигранный прогон.
 - **Дашборд ветки — только с тестовым реестром миров.** Реестр (`~/.world_index/worlds.json`) общий для всех
   копий проекта, и сборка мира из ветки перезапишет настоящую `world.db`. Поэтому:
   `WORLD_REGISTRY=<корень>/_work/test-worlds.json uv run main.py` (PowerShell:

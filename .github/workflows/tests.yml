@@ -1,12 +1,23 @@
 name: Tests
 
+# Every push to a PR's branch runs the PR's tests, and main is tested after
+# each merge. macOS runs only by hand and once a week: its minutes are
+# expensive, and Windows and Linux catch nearly everything.
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays
 
 permissions:
   contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -15,7 +26,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          - {os: ubuntu-latest, python: '3.10'}
+          - {os: ubuntu-latest, python: '3.14'}
+          - {os: windows-latest, python: '3.14'}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - name: Install dependencies from the lockfile
+        run: uv sync --locked
+      - name: Run tests including dashboard startup
+        run: uv run pytest -q
+
+  test-macos:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
         python: ['3.10', '3.14']
     steps:
       - uses: actions/checkout@v7
