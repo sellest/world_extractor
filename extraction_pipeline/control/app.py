@@ -36,6 +36,7 @@ from extraction_pipeline import pdf_convert
 from extraction_pipeline.config import ensure_local_config, load_settings
 from extraction_pipeline.control import finish_note as fn
 from extraction_pipeline.control import i18n
+from extraction_pipeline.control import lifecycle
 from extraction_pipeline.control import screens as sc
 from extraction_pipeline.control import mcp_setup as mcps
 from extraction_pipeline.control import model_setup as ms
@@ -409,6 +410,13 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
         ).props("dense borderless")
         with ui.button(icon="settings", on_click=lambda: settings_dialog.open()).props("flat round"):
             i18n.bind(ui.tooltip(), "nav.settings")
+        with ui.button(icon="power_settings_new", on_click=lambda: do_quit()).props("flat round"):
+            i18n.bind(ui.tooltip(), "nav.quit")
+
+    with ui.dialog() as quit_dialog, ui.card().classes("w-full max-w-lg"):
+        quit_title = ui.label("").classes("text-lg font-semibold")
+        quit_text = ui.label("").classes("text-sm")
+        quit_buttons = ui.row().classes("w-full justify-end")
 
     with ui.dialog() as settings_dialog:
         with ui.card().classes("w-full max-w-3xl"):
@@ -1623,6 +1631,7 @@ async def do_auto_alias_review():
         ar_status_label.set_text("Run step 1 (Merge) first.")
         return
     _grouping_running = True
+    lifecycle.hold("grouping", True)
     try:
         provider = gn.grouping_provider(settings)
         model = gn.FRONTIER_GROUPING_MODELS.get(provider, "Sol or Opus")
@@ -1634,6 +1643,7 @@ async def do_auto_alias_review():
         ui.notify(f"Name grouping stopped: {e}", type="negative")
     finally:
         _grouping_running = False
+        lifecycle.hold("grouping", False)
 
 
 def _grouping_summary(report: dict) -> str:
@@ -1754,6 +1764,7 @@ def _all_status(text: str) -> None:
 def _release_run_all() -> None:
     global _all_running
     _all_running = False
+    lifecycle.hold("run_all", False)
     fn_all_button.enable()
     fn_all_alias_check.enable()
     _refresh_readiness()
@@ -1797,6 +1808,7 @@ async def do_run_all():
     if p is None:
         return
     _all_running = True
+    lifecycle.hold("run_all", True)
     _all_started = time.monotonic()
     check_aliases = bool(fn_all_alias_check.value)
     auto_group = gn.grouping_provider(settings) is not None
@@ -2584,6 +2596,39 @@ async def do_connect(client: str = "claude"):
     render_connect_rows()
 
 
+# ---------------- Quitting ----------------
+
+
+def do_quit() -> None:
+    """Quits at once when nothing runs. A world update can be stopped (it
+    resumes where it stopped) or left to finish without the dashboard;
+    developer work running in this process would be cut short."""
+    quit_buttons.clear()
+    if world_run.running:
+        quit_title.set_text(t("quit.update_title"))
+        quit_text.set_text(t("quit.update_text"))
+        with quit_buttons:
+            ui.button(t("quit.cancel"), on_click=quit_dialog.close).props("flat")
+            ui.button(t("quit.keep"), on_click=_quit_now).props("outline")
+            ui.button(t("quit.stop"), on_click=lambda: (world_run.stop_now(), _quit_now()))
+    elif lifecycle.busy():
+        quit_title.set_text(t("quit.busy_title"))
+        quit_text.set_text(t("quit.busy_text"))
+        with quit_buttons:
+            ui.button(t("quit.cancel"), on_click=quit_dialog.close).props("flat")
+            ui.button(t("quit.anyway"), on_click=_quit_now).props("color=negative")
+    else:
+        _quit_now()
+        return
+    quit_dialog.open()
+
+
+def _quit_now() -> None:
+    quit_dialog.close()
+    ui.notify(t("quit.closed"), timeout=0)
+    ui.timer(0.5, nicegui_app.shutdown, once=True)  # let the notice reach the tab first
+
+
 # ---------------- Types and Entities ----------------
 
 def render_types() -> None:
@@ -2694,9 +2739,14 @@ async def _open_browser_unless_a_tab_is_already_watching():
     previous run reconnects by itself within a second or two, so wait and
     only open one if nothing turned up."""
     await asyncio.sleep(RECONNECT_GRACE_SECONDS)
-    if any(client.has_socket_connection for client in Client.instances.values()):
-        return
-    webbrowser.open(DASHBOARD_URL)
+    if not _has_tab():
+        webbrowser.open(DASHBOARD_URL)
+    # Closing the last tab quits, unless something is still running.
+    await lifecycle.watch(_has_tab, lambda: world_run.running, nicegui_app.shutdown)
+
+
+def _has_tab() -> bool:
+    return any(client.has_socket_connection for client in Client.instances.values())
 
 
 ui.run(title="World Index", host=HOST, port=PORT, reload=False, show=False)

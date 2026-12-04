@@ -33,6 +33,7 @@ class WorldRun:
         self.stop_path = state_dir / "world_update.stop"
         self.log_path = state_dir / "world_update.log"
         self.process: subprocess.Popen | None = None
+        self.name: str | None = None
 
     @property
     def running(self) -> bool:
@@ -57,6 +58,7 @@ class WorldRun:
         self.status_path.parent.mkdir(parents=True, exist_ok=True)
         for path in (self.status_path, self.stop_path):
             path.unlink(missing_ok=True)
+        self.name = name
         with open(self.log_path, "w", encoding="utf-8") as log:
             self.process = subprocess.Popen(self.command(name, config, folders, layer, schemas),
                                             cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT)
@@ -90,6 +92,17 @@ class WorldRun:
         else:
             self.stop_path.parent.mkdir(parents=True, exist_ok=True)
             self.stop_path.write_bytes(b"")
+
+    def stop_now(self) -> None:
+        """stop() at the step the update is on, whichever tab started it."""
+        if not self.running:
+            return
+        try:
+            paths, _ = world_update.world_paths(self.name)
+            step = self.progress(paths)["step"]
+        except ValueError:  # the world was removed meanwhile: just end it
+            step = 0
+        self.stop(step)
 
     def finish(self) -> tuple[int, str]:
         """(exit code, last line of output) once the process has ended."""
