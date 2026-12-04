@@ -50,41 +50,39 @@ its local installation are described in the [MCP guide](world_index/MCP_README.m
 ### What you need
 
 - **Windows or macOS.**
-- **Python 3.10 or newer** — developed and tested on 3.14.
+- **[uv](https://docs.astral.sh/uv/)** — it downloads Python and every
+  dependency on first start; nothing else needs to be installed by hand.
 - **A Claude (Anthropic) or OpenAI API key**, with access to the models
   you use and available API credit. Model calls are billed to that account.
-  You don't need Ollama or a GPU for this setup.
 - **Claude Desktop or the ChatGPT desktop app** — optional chat interfaces
   for asking questions about the finished database. You can
   also check the database through the dashboard's query tool.
 
 ### Install
 
-From the project folder on Windows:
+Install uv once. On Windows, in PowerShell:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-On macOS:
+On macOS, in Terminal:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
 ### Run the dashboard
 
-In a terminal with the project's virtual environment activated, run:
+Double-click `start.bat` (Windows) or `start.command` (macOS) in the project
+folder. Or, from a terminal in the project folder:
 
 ```powershell
-python main.py
+uv run main.py
 ```
 
-It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn about the process.
+The first start takes a minute while uv sets up Python and the dependencies
+in `.venv`; later starts are immediate. It opens <http://127.0.0.1:8801> in your browser. Open the Help tab to learn about the process.
 
 1. Open **System > Setup**, choose Claude or ChatGPT, save your API key,
    and select a model available to your account.
@@ -126,7 +124,7 @@ The `.venv` folder contains the Python environment and dependencies, not the app
 ### Tests
 
 ```powershell
-python -m pytest -q
+uv run pytest -q
 ```
 
 The test workflow covers Windows, macOS, and Linux on Python 3.10 and 3.14,

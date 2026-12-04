@@ -12,7 +12,9 @@ compare names with an existing database before combining.
 
 ## Prerequisites
 
-- Install the dependencies as described in [README.md](README.md).
+- Install uv as described in [README.md](README.md). Run the commands below
+  from the project folder through uv, e.g. `uv run python -m extraction_pipeline.cli ...`,
+  or with the project's `.venv` activated.
 - Choose **Claude** or **ChatGPT** and save an API key in the dashboard, or set
   `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`. An environment variable takes priority
   over a saved key. Extraction and automatic grouping incur API charges.

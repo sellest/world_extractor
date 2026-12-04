@@ -8,7 +8,7 @@ shared instructions from the server and use its tool schemas for parameters.
 
 ## Running it
 
-From the repo root, with the venv active:
+From the repo root, with the venv active (or prefix the command with `uv run`):
 
 ```
 python -m world_index.cli <subcommand> [NAME|TEXT] [flags]

@@ -11,6 +11,9 @@
 # checkout.
 * text=auto eol=lf
 
+# cmd.exe misparses batch files with bare LF line endings.
+*.bat text eol=crlf
+
 # Not text: keep git out of them entirely.
 *.db binary
 *.zip binary

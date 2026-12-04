@@ -1,0 +1,34 @@
+[project]
+name = "world-index"
+version = "0.1.0"
+description = "A searchable memory of a tabletop campaign's notes, served to AI assistants over MCP."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    # extraction_pipeline
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "requests>=2.32",
+    # PDF sourcebook conversion (also imported by the dashboard)
+    "pymupdf>=1.24.3",
+    # Claude and OpenAI providers (extraction and automatic name grouping)
+    "anthropic>=1.2",
+    "openai>=3.6",
+    # control dashboard
+    "nicegui>=2.0",
+    "tomlkit>=0.13",
+    # world_index MCP server (Claude Desktop and ChatGPT desktop / Codex)
+    "mcp>=1.2,<2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "anyio>=4.10,<5",
+    "httpx2>=2.7,<3",
+]
+
+[tool.uv]
+# Run from this folder (`uv run main.py`), not installed as a package: the
+# dashboard keeps its local config, run state and prompts next to the code.
+package = false

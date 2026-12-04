@@ -43,10 +43,8 @@ guide stay tracked under `world_index/`. MCP clients do not need the local adapt
 
 ## Prerequisites
 
-```
-pip install "mcp>=1.2,<2"          # already in requirements.txt
-python -m world_index.build ...  # world.db must exist
-```
+Start the dashboard once (`uv run main.py`), so uv creates the project's
+`.venv`, and build a world: `world.db` must exist.
 
 ## Register through the dashboard
 
