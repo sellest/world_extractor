@@ -123,6 +123,9 @@ The `.venv` folder contains the Python environment and dependencies, not the app
 
 ### Tests
 
+Working on the code itself: the repository root always stays on `main`, and each change is made in its own
+worktree under `branches/` — see [AGENTS.md](AGENTS.md) and [.agents/AGENTS.md](.agents/AGENTS.md).
+
 ```powershell
 uv run pytest -q
 ```

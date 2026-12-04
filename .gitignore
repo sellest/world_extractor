@@ -6,7 +6,11 @@ __pycache__/
 # Develpopment and build artifacts
 assignments/
 artifacts/
-CLAUDE.md
+/CLAUDE.md
+
+# Working directory (.agents/AGENTS.md): worktrees of branches, notes and artifacts
+/branches/
+/_work/
 
 # Test, coverage, and packaging output
 .pytest_cache/
@@ -24,9 +28,10 @@ dist/
 !.env.example
 extraction_pipeline/config.local.yaml
 
-# Machine-local Claude and Codex state
+# Machine-local Claude and Codex state; only the shared .claude/CLAUDE.md is tracked
 .codex/
-.claude/
+/.claude/*
+!/.claude/CLAUDE.md
 
 # Extraction dashboard runtime state and logs
 extraction_pipeline/control/_state/
