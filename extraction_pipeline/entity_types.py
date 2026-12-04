@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -195,7 +195,20 @@ def parse(data: dict) -> Registry:
                     raise ValueError(
                         f"entity type {entity_type.name!r}: field {spec.name!r} links to {target!r}, "
                         "which is not a named type in this list")
-    return Registry(types)
+    disabled = {name for name, raw in data.items() if raw.get("enabled", True) is False}
+    return Registry({name: _without_links_to(t, disabled) for name, t in types.items() if name not in disabled})
+
+
+def _without_links_to(entity_type: EntityType, disabled: set[str]) -> EntityType:
+    """A field linking only to switched-off types keeps its text, without
+    the relation."""
+    if not disabled or not any(set(f.link) & disabled for f in entity_type.fields):
+        return entity_type
+    fields = []
+    for spec in entity_type.fields:
+        link = tuple(t for t in spec.link if t not in disabled)
+        fields.append(replace(spec, link=link, edge=spec.edge if link else None))
+    return replace(entity_type, fields=tuple(fields))
 
 
 def _parse_type(name: str, raw: Any) -> EntityType:
@@ -204,9 +217,12 @@ def _parse_type(name: str, raw: Any) -> EntityType:
         raise ValueError(f"{where}: use lowercase letters, digits and _ (and not {RELATIONSHIPS!r})")
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: expected a mapping")
-    unknown = set(raw) - {"kind", "label", "named", "title", "quote", "facts", "prompt", "describe", "fields"}
+    unknown = set(raw) - {"kind", "label", "named", "title", "quote", "facts", "prompt", "describe", "fields",
+                          "enabled"}
     if unknown:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+    if not isinstance(raw.get("enabled", True), bool):
+        raise ValueError(f"{where}: `enabled` must be true or false")
     kind = raw.get("kind")
     if not isinstance(kind, str) or not _IDENTIFIER.match(kind):
         raise ValueError(f"{where}: `kind` must be a lowercase identifier")

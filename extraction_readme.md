@@ -90,6 +90,13 @@ stop paying for it. The comments at the top of the file explain every key.
 Editing a generated type re-extracts only that type. The built-in types keep
 their hand-written prompts, so their cached results stay valid.
 
+The dashboard's **Types and entities** screen and `world types` make the common
+changes without editing the file: switch a type off (`enabled: false`; it stays
+in the file and a field linking to it keeps its text without the relation), switch
+it back on, or add a simple type from a name, a description and a few fields.
+The first change copies the defaults into the world's folder; after that the
+world keeps its own list and later changes to the defaults don't reach it.
+
 ## 2. Merge current chunks
 
 ```powershell

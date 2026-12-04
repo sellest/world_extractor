@@ -8,6 +8,8 @@ world, for agents and scripts. The dashboard calls the same functions.
     update --estimate           what update would extract, with no model call
     types                       the world's entity types
     types --init                copy the default types into the world, to edit
+    types --disable/--enable T  switch a type off or on (on = extracted on the next update)
+    types --add LABEL ...       add a simple type of the world's own; --remove T takes it out
     fix ...                     manual corrections (see world_index.corrections)
     connect                     add the world server to Claude Desktop / ChatGPT
 
@@ -16,7 +18,6 @@ Paid commands: `update` without --estimate calls the configured models.
 from __future__ import annotations
 
 import argparse
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -26,7 +27,7 @@ from extraction_pipeline.config import default_config_path, load_settings
 from extraction_pipeline.layers import CANON, EXTRACTABLE_LAYERS
 from extraction_pipeline.providers import ProviderConfigError
 
-from . import corrections, query, render, update as world_update, worlds
+from . import corrections, query, render, update as world_update, world_types, worlds
 
 COMMANDS = ("worlds", "create", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
@@ -60,6 +61,17 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
     p = sub.add_parser("types", parents=[common_sub], help="the world's entity types")
     p.add_argument("--init", action="store_true",
                    help="copy the default types into the world's folder so they can be edited")
+    change = p.add_mutually_exclusive_group()
+    change.add_argument("--disable", metavar="TYPE", help="stop extracting a type and leave it out of the database")
+    change.add_argument("--enable", metavar="TYPE",
+                        help="switch a type back on: the next update extracts it from every note (paid)")
+    change.add_argument("--remove", metavar="TYPE", help="remove a type added with --add")
+    change.add_argument("--add", metavar="LABEL", help="add a type, e.g. --add Храмы --describe '...'")
+    p.add_argument("--describe", help="with --add: what counts as one of this type")
+    p.add_argument("--occurrence", action="store_true",
+                   help="with --add: each one is a separate occurrence (like events), not a named thing")
+    p.add_argument("--field", action="append", default=[], metavar="LABEL[:text|list|enum[:A,B]]",
+                   help="with --add: an extra field (repeatable), e.g. --field Божество --field Статус:enum:цел,разрушен")
 
     p = sub.add_parser("fix", parents=[common_sub], help="manual corrections that survive a rebuild")
     fix = p.add_subparsers(dest="fix_command", required=True)
@@ -241,23 +253,38 @@ def cmd_update(args) -> int:
     return 0
 
 
+def _field_arg(raw: str) -> dict:
+    label, _, rest = raw.partition(":")
+    field_type, _, values = rest.partition(":")
+    return {"label": label, "type": field_type or "text", "values": values.split(",") if values else []}
+
+
 def cmd_types(args) -> int:
-    paths, _ = world_update.world_paths(_world_name(args))
+    name = _world_name(args)
+    paths, _ = world_update.world_paths(name)
     own = paths.out / entity_types.FILE_NAME
     if args.init:
-        if own.is_file():
-            print(f"{own} already exists")
-        else:
-            own.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(entity_types.DEFAULTS_PATH, own)
-            print(f"copied the default types to {own} — edit it, then run update")
+        print(f"{own} already exists" if own.is_file() else
+              f"copied the default types to {world_types.init(name)} — edit it, then run update")
         return 0
+    if args.disable or args.enable:
+        world_types.set_enabled(name, args.disable or args.enable, enabled=bool(args.enable))
+        print(f"switched {args.disable or args.enable} {'on: the next update extracts it from every note (paid)' if args.enable else 'off'}")
+    elif args.remove:
+        world_types.remove_type(name, args.remove)
+        print(f"removed {args.remove}")
+    elif args.add:
+        type_name = world_types.add_type(name, args.add, args.describe or "", named=not args.occurrence,
+                                         fields=[_field_arg(f) for f in args.field])
+        print(f"added {type_name}: the next update extracts it from every note (paid)")
     registry = entity_types.for_output(paths.out)
     print(f"entity types of this world ({own if own.is_file() else 'the defaults'}):")
-    for name, t in registry.types.items():
-        fields = ", ".join(f.name for f in t.fields) or "no fields"
-        prompt = t.prompt or "generated prompt"
-        print(f"- {name} (kind {t.kind}, {'named' if t.named else 'occurrences'}): {fields}; {prompt}")
+    for t in world_types.list_types(name):
+        fields = ", ".join(t["fields"]) or "no fields"
+        state = "" if t["enabled"] else " [off]"
+        origin = " (added for this world)" if t["custom"] else ""
+        print(f"- {t['name']}{state} (kind {t['kind']}, {'named' if t['named'] else 'occurrences'}): "
+              f"{fields}{origin}")
     if "relationships" in registry.schemas:
         print("- relationships (between characters; runs whenever characters do)")
     return 0

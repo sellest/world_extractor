@@ -376,6 +376,8 @@ it. The dashboard's "Update world" button runs `update` itself.
 | `update --estimate` | what `update` would extract, from file reads only — no model call |
 | `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after |
 | `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
+| `types --disable T` / `--enable T` | switches a type off (left out of the next build, free) or back on (**extracted from every note on the next update, paid**) |
+| `types --add LABEL --describe TEXT [--occurrence] [--field LABEL[:text\|list\|enum[:A,B]]]` | adds a simple type of the world's own, with a generated prompt; `--remove T` takes it out |
 | `fix list` / `fix undo ID` | corrections and whether each still applies; remove one |
 | `fix delete-fact FACT_ID` | removes a wrong fact (`#fN`) |
 | `fix add-fact TEXT --name N` | records something the notes don't say, as the user's words |
