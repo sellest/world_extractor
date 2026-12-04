@@ -555,18 +555,7 @@ with ui.column().classes("w-full max-w-5xl mx-auto gap-4"):
                 with ui.tab_panel("types"):
                     i18n.bind(ui.label(), "types.hint").classes("text-sm text-orange")
                     te_type_rows = ui.column().classes("w-full gap-1")
-                    with ui.card().classes("w-full"):
-                        i18n.bind(ui.label(), "types.add_title").classes("text-lg font-semibold")
-                        te_add_label = i18n.bind(ui.input(), "types.add_label", "label").classes("w-full")
-                        te_add_describe = i18n.bind(ui.textarea(), "types.add_describe", "label") \
-                            .classes("w-full").props("autogrow")
-                        te_add_named = ui.radio({True: "", False: ""}, value=True)
-                        te_add_fields = ui.column().classes("w-full gap-1")
-                        with ui.row().classes("items-center"):
-                            i18n.bind(ui.button(icon="add", on_click=lambda: _add_field_row()).props("flat"),
-                                      "types.add_field")
-                            i18n.bind(ui.button(on_click=lambda: do_add_type()), "types.add_save")
-                        te_add_status = ui.label("").classes("text-sm text-negative")
+                    i18n.bind(ui.label(), "types.add_hint").classes("text-sm")
                 with ui.tab_panel("entities"):
                     with ui.row().classes("w-full items-center"):
                         te_search = i18n.bind(ui.input(), "entities.search", "label").classes("grow") \
@@ -2634,13 +2623,9 @@ async def do_connect(client: str = "claude"):
 
 # ---------------- Types and Entities ----------------
 
-_field_rows: list[dict] = []
-
-
 def render_types() -> None:
     name = world_select.value
     te_title.set_text(t("te.title", name=name or ""))
-    te_add_named.set_options({True: t("types.add_named"), False: t("types.add_occurrence")}, value=te_add_named.value)
     te_type_rows.clear()
     if not name or world_registry.entry_paths(world_registry.load_registry().get(name, "")) is None:
         return
@@ -2682,41 +2667,6 @@ def do_toggle_type(type_name: str, label: str, enabled: bool) -> None:
 def do_remove_type(type_name: str, label: str) -> None:
     if _types_change(world_types.remove_type, type_name):
         ui.notify(t("types.removed", name=label))
-
-
-def _add_field_row() -> None:
-    with te_add_fields:
-        with ui.row().classes("w-full items-center gap-2 flex-nowrap") as container:
-            label = ui.input(t("types.field_label")).classes("grow")
-            kind = ui.select({"text": t("types.field_text"), "list": t("types.field_list"),
-                              "enum": t("types.field_enum")}, value="text", label=t("types.field_type")).classes("w-32")
-            values = ui.input(t("types.field_values")).classes("grow")
-            values.bind_visibility_from(kind, "value", value="enum")
-            row = {"label": label, "type": kind, "values": values}
-            ui.button(icon="close", on_click=lambda: (_field_rows.remove(row), container.delete())) \
-                .props("flat dense round")
-    _field_rows.append(row)
-
-
-def do_add_type() -> None:
-    fields = [{"label": r["label"].value or "", "type": r["type"].value,
-               "values": (r["values"].value or "").split(",")} for r in _field_rows]
-    label = (te_add_label.value or "").strip()
-    te_add_status.set_text("")
-    if _world_running:
-        te_add_status.set_text(t("types.busy"))
-        return
-    try:
-        world_types.add_type(world_select.value, label, te_add_describe.value or "", bool(te_add_named.value), fields)
-    except ValueError as e:
-        te_add_status.set_text(str(e))
-        return
-    te_add_label.set_value("")
-    te_add_describe.set_value("")
-    te_add_fields.clear()
-    _field_rows.clear()
-    ui.notify(t("types.added", name=label))
-    render_types()
 
 
 def _world_db() -> Path | None:

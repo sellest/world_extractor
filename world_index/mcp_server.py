@@ -34,22 +34,29 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import yaml
+
 from mcp.server.fastmcp import FastMCP
 
 from extraction_pipeline.layers import ALL_LAYERS
+from extraction_pipeline.providers import ProviderConfigError
 
 from . import corrections
+from . import manage
 from . import lore_wiki as lw
 from . import note_context as nc
 from . import worlds as registry
 from . import query as q
 from . import render
 from . import source_extraction as se
+from . import update as world_update
+from . import world_types
 from .cli import _check_staleness
 
 VALID_LAYERS = set(ALL_LAYERS)
 
 INSTRUCTIONS_PATH = Path(__file__).with_name("instructions.md")
+TYPE_GUIDE_PATH = Path(__file__).with_name("entity_type_guide.md")
 mcp = FastMCP("world", instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"))
 _conns: dict[str, sqlite3.Connection] = {}
 _generations: dict[str, tuple] = {}
@@ -540,6 +547,131 @@ def undo_correction(correction_id: int, world: str | None = None) -> str:
     except ValueError as e:
         return str(e)
     return f"removed correction #{removed['id']}: {removed['summary']} (takes effect at the next rebuild)"
+
+
+# ---------------- Entity types ----------------
+# What a world extracts. Changing them changes what the next update pays for;
+# entity_type_guide.md is the procedure, and type_guide() hands it to the agent.
+
+
+def _type_world(world: str | None) -> str:
+    """The world a type tool acts on. Unlike the query tools it needs no
+    built database: a new world can get its types before its first update."""
+    global _active_world
+    names = sorted(registry.load_registry())
+    name = world or _active_world or (names[0] if len(names) == 1 else None)
+    if name is None:
+        raise ValueError(f"no world selected — call select_world(name) first. Available: {', '.join(names)}")
+    if name not in names:
+        raise ValueError(f"unknown world {name!r}; available: {', '.join(names) or 'none'}")
+    _active_world = name
+    return name
+
+
+def _type_change(action, *args, **kwargs) -> str | None:
+    try:
+        action(*args, **kwargs)
+    except ValueError as e:
+        return f"not saved: {e}"
+    return None
+
+
+@mcp.tool()
+def type_guide() -> str:
+    """How to design a new entity type with the user, step by step. Read it
+    before adding or changing a type, and follow it."""
+    return TYPE_GUIDE_PATH.read_text(encoding="utf-8")
+
+
+@mcp.tool()
+def list_types(world: str | None = None) -> str:
+    """The world's entity types as YAML: each type's label, what counts as
+    one, its fields and the types they link to. `enabled: false` marks a
+    type that is switched off."""
+    return world_types.details(_type_world(world))
+
+
+@mcp.tool()
+def preview_type(label: str | None = None, describe: str | None = None, named: bool | None = None,
+                 fields: list[dict] | None = None, type_name: str | None = None,
+                 world: str | None = None) -> str:
+    """Checks a new type (or, with type_name, a change to one) without
+    saving it, and returns its YAML entry and the prompt the model would
+    get. `fields`: [{label, type: text|list|enum, values, describe, required,
+    link: [type names], edge}]. Free."""
+    name = _type_world(world)
+    try:
+        shown = world_types.preview(name, manage.default_settings().prompts_dir, type_name, label=label,
+                                    describe=describe, named=named, fields=fields)
+    except ValueError as e:
+        return f"not valid: {e}"
+    entry = yaml.safe_dump({shown["name"]: shown["spec"]}, sort_keys=False, allow_unicode=True)
+    return f"{entry}\n--- prompt ---\n{shown['prompt']}"
+
+
+@mcp.tool()
+def add_type(label: str, describe: str, named: bool = True, fields: list[dict] | None = None,
+             world: str | None = None) -> str:
+    """Saves a new entity type, after the user agreed to what preview_type
+    showed. Free by itself; the next update extracts it from every chosen
+    note (paid). Fields as in preview_type."""
+    name = _type_world(world)
+    try:
+        type_name = world_types.add_type(name, label, describe, named, fields)
+    except ValueError as e:
+        return f"not saved: {e}"
+    return f"saved type {type_name!r}; the next update extracts it from every chosen note (paid)"
+
+
+@mcp.tool()
+def update_type(type_name: str, label: str | None = None, describe: str | None = None, named: bool | None = None,
+                fields: list[dict] | None = None, world: str | None = None) -> str:
+    """Changes a type added for this world; what is not given stays.
+    `fields` replaces all its fields. The next update (or trial) extracts
+    this type again. Default types can only be switched off or on."""
+    name = _type_world(world)
+    return _type_change(world_types.change_type, name, type_name, label=label, describe=describe, named=named,
+                        fields=fields) or f"changed {type_name!r}; the next update extracts it again (paid)"
+
+
+@mcp.tool()
+def set_type_enabled(type_name: str, enabled: bool, world: str | None = None) -> str:
+    """Switches a type off (free: left out of the next build) or on (the next
+    update extracts it from every chosen note, paid)."""
+    name = _type_world(world)
+    return _type_change(world_types.set_enabled, name, type_name, enabled) or (
+        f"switched {type_name!r} {'on' if enabled else 'off'}")
+
+
+@mcp.tool()
+def remove_type(type_name: str, world: str | None = None) -> str:
+    """Deletes a type added for this world. Confirm with the user first."""
+    name = _type_world(world)
+    return _type_change(world_types.remove_type, name, type_name) or f"removed {type_name!r}"
+
+
+@mcp.tool()
+def estimate_type(type_name: str, world: str | None = None) -> str:
+    """How much extracting this type from every chosen note would send to the
+    model on the next update. Reads files only; no model call."""
+    name = _type_world(world)
+    try:
+        return manage.plan_text(world_update.estimate(name, manage.default_settings(), schemas=[type_name]))
+    except ValueError as e:
+        return str(e)
+
+
+@mcp.tool()
+def try_type(type_name: str, notes: list[str], world: str | None = None) -> str:
+    """PAID: extracts one saved type from 1-3 notes (paths as in `[[...]]`
+    links, relative to the notes folder) and shows what it found. Only after
+    the user agreed to this call and these notes. Results are cached: if the
+    type is not changed afterwards, the next update reuses them."""
+    name = _type_world(world)
+    try:
+        return world_types.trial_text(world_types.try_type(name, type_name, notes, manage.default_settings()))
+    except (ValueError, ProviderConfigError) as e:
+        return str(e)
 
 
 def main() -> None:

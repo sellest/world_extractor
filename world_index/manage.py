@@ -14,7 +14,10 @@ world, for agents and scripts. The dashboard calls the same functions.
     types                       the world's entity types
     types --init                copy the default types into the world, to edit
     types --disable/--enable T  switch a type off or on (on = extracted on the next update)
-    types --add LABEL ...       add a simple type of the world's own; --remove T takes it out
+    types --add LABEL ...       add a type of the world's own; --change T changes it, --remove T takes it out
+    types --show T              a type as saved, and the prompt the model gets for it
+    types --estimate T          what extracting a type from every chosen note would send (no model call)
+    types --try T --note PATH   extract a type from 1-3 notes to see what it finds (paid)
     fix ...                     manual corrections (see world_index.corrections)
     connect                     add the world server to Claude Desktop / ChatGPT
 
@@ -28,6 +31,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import yaml
+
 from extraction_pipeline import entity_types
 from extraction_pipeline.config import default_config_path, ensure_local_config, load_settings
 from extraction_pipeline.layers import CANON, EXTRACTABLE_LAYERS
@@ -36,6 +41,7 @@ from extraction_pipeline.providers import PROVIDERS, ProviderConfigError, list_m
 
 from . import corrections, notes_selection, query, render, update as world_update, world_types, worlds
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMANDS = ("key", "model", "check", "worlds", "create", "edit", "notes", "update", "types", "fix", "connect")
 CHARS_PER_TOKEN = 3.5
 
@@ -110,11 +116,27 @@ def add_parsers(sub, common_sub: argparse.ArgumentParser) -> None:
                         help="switch a type back on: the next update extracts it from every note (paid)")
     change.add_argument("--remove", metavar="TYPE", help="remove a type added with --add")
     change.add_argument("--add", metavar="LABEL", help="add a type, e.g. --add Храмы --describe '...'")
-    p.add_argument("--describe", help="with --add: what counts as one of this type")
+    change.add_argument("--change", metavar="TYPE",
+                        help="change a type added for this world: the flags given replace what it has "
+                             "(the next update extracts it again, paid)")
+    change.add_argument("--show", metavar="TYPE", help="a type as saved, and the prompt the model gets for it")
+    change.add_argument("--estimate", metavar="TYPE",
+                        help="what extracting this type from every chosen note would send; no model call")
+    change.add_argument("--try", dest="try_type", metavar="TYPE",
+                        help="extract this type from the --note notes and print what it finds (paid)")
+    p.add_argument("--label", help="with --change: a new display name")
+    p.add_argument("--describe", help="with --add/--change: what counts as one of this type")
     p.add_argument("--occurrence", action="store_true",
-                   help="with --add: each one is a separate occurrence (like events), not a named thing")
-    p.add_argument("--field", action="append", default=[], metavar="LABEL[:text|list|enum[:A,B]]",
-                   help="with --add: an extra field (repeatable), e.g. --field Божество --field Статус:enum:цел,разрушен")
+                   help="with --add/--change: each one is a separate occurrence (like events), not a named thing")
+    p.add_argument("--field", action="append", default=[], metavar="LABEL[:text|list|enum[:A,B]][>TYPE,TYPE]",
+                   help="with --add/--change: an extra field (repeatable), e.g. --field Статус:enum:цел,разрушен; "
+                        "`>characters` makes its value a link to characters")
+    p.add_argument("--fields-file", type=Path,
+                   help="with --add/--change: the fields as a YAML list of {name or label, type, values, "
+                        "required, link, edge, describe}")
+    p.add_argument("--note", action="append", default=[], metavar="PATH",
+                   help=f"with --try: a note to try the type on (up to {world_types.MAX_TRY_NOTES})")
+    p.add_argument("--config", type=Path, default=None, help="settings file; default: the dashboard's")
 
     p = sub.add_parser("fix", parents=[common_sub], help="manual corrections that survive a rebuild")
     fix = p.add_subparsers(dest="fix_command", required=True)
@@ -155,10 +177,19 @@ def _world_name(args) -> str:
     raise ValueError("name a world with --world: " + (", ".join(sorted(registered)) or "none registered"))
 
 
+def default_settings():
+    """The dashboard's settings, for callers without command-line flags."""
+    return _settings()
+
+
 def _settings(args=None):
     config = getattr(args, "config", None) or default_config_path()
     # The world's own folders replace these; load_settings needs something there.
-    return load_settings(config, vault_path=Path("."), output_path=Path("."))
+    settings = load_settings(config, vault_path=Path("."), output_path=Path("."))
+    if not settings.prompts_dir.is_absolute():
+        # An MCP client may start the server in another folder.
+        settings = settings.model_copy(update={"prompts_dir": REPO_ROOT / settings.prompts_dir})
+    return settings
 
 
 def world_overview(name: str) -> dict:
@@ -455,17 +486,22 @@ def cmd_connect(args) -> int:
     return 0
 
 
+def plan_text(plan: dict) -> str:
+    """world_update.estimate()'s result in a sentence."""
+    tokens = (plan["characters"] + plan["prompt_characters"]) / CHARS_PER_TOKEN
+    return (f"{plan['to_extract']} of {plan['units']} units to extract from {plan['notes']} notes "
+            f"with {plan['provider']}/{plan['model']}: about {tokens:,.0f} input tokens "
+            f"({plan['characters']:,} characters of notes).")
+
+
 def cmd_update(args) -> int:
     name = _world_name(args)
     settings = _settings(args)
     if args.estimate:
         plan = world_update.estimate(name, settings, folders=args.only, layer=args.layer, schemas=args.schema)
-        tokens = (plan["characters"] + plan["prompt_characters"]) / CHARS_PER_TOKEN
-        print(f"{plan['to_extract']} of {plan['units']} units to extract from {plan['notes']} notes "
-              f"with {plan['provider']}/{plan['model']}: about {tokens:,.0f} input tokens "
-              f"({plan['characters']:,} characters of notes). Name grouping also calls its model again "
-              "whenever the set of names changes — including when notes changed since their last "
-              "extraction drop out of a run limited by --only.")
+        print(plan_text(plan) + " Name grouping also calls its model again whenever the set of names "
+              "changes — including when notes changed since their last extraction drop out of a run "
+              "limited by --only.")
         return 0
 
     def on_step(index: int, label: str) -> None:
@@ -484,9 +520,20 @@ def cmd_update(args) -> int:
 
 
 def _field_arg(raw: str) -> dict:
+    raw, _, links = raw.partition(">")
     label, _, rest = raw.partition(":")
     field_type, _, values = rest.partition(":")
-    return {"label": label, "type": field_type or "text", "values": values.split(",") if values else []}
+    return {"label": label, "type": field_type or "text", "values": values.split(",") if values else [],
+            "link": [t.strip() for t in links.split(",") if t.strip()]}
+
+
+def _fields(args) -> list[dict] | None:
+    if args.fields_file:
+        fields = yaml.safe_load(args.fields_file.read_text(encoding="utf-8")) or []
+        if not isinstance(fields, list) or not all(isinstance(f, dict) for f in fields):
+            raise ValueError(f"{args.fields_file}: expected a YAML list of fields")
+        return fields + [_field_arg(f) for f in args.field]
+    return [_field_arg(f) for f in args.field] if args.field else None
 
 
 def _clean(path: str) -> str:
@@ -551,8 +598,24 @@ def cmd_types(args) -> int:
         print(f"removed {args.remove}")
     elif args.add:
         type_name = world_types.add_type(name, args.add, args.describe or "", named=not args.occurrence,
-                                         fields=[_field_arg(f) for f in args.field])
+                                         fields=_fields(args))
         print(f"added {type_name}: the next update extracts it from every note (paid)")
+    elif args.change:
+        world_types.change_type(name, args.change, label=args.label, describe=args.describe,
+                                named=False if args.occurrence else None, fields=_fields(args))
+        print(f"changed {args.change}: the next update extracts it again from every note (paid)")
+    elif args.show:
+        shown = world_types.preview(name, _settings(args).prompts_dir, args.show)
+        print(yaml.safe_dump({shown["name"]: shown["spec"]}, sort_keys=False, allow_unicode=True))
+        print(shown["prompt"])
+        return 0
+    elif args.estimate:
+        plan = world_update.estimate(name, _settings(args), schemas=[args.estimate])
+        print(plan_text(plan))
+        return 0
+    elif args.try_type:
+        print(world_types.trial_text(world_types.try_type(name, args.try_type, args.note, _settings(args))))
+        return 0
     registry = entity_types.for_output(paths.out)
     print(f"entity types of this world ({own if own.is_file() else 'the defaults'}):")
     for t in world_types.list_types(name):

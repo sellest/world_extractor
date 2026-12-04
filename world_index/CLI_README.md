@@ -383,7 +383,10 @@ it. The dashboard's "Update world" button runs `update` itself.
 | `connect [--client claude\|chatgpt]` | adds the world MCP server to Claude Desktop (or ChatGPT desktop / Codex), keeping a `.bak`; restart the app after. `--check` only says, for each app, whether it is `missing`, `outdated` (it starts another install's server) or `ok` |
 | `types [--init]` | the world's entity types; `--init` copies the defaults into the world's folder to edit |
 | `types --disable T` / `--enable T` | switches a type off (left out of the next build, free) or back on (**extracted from every note on the next update, paid**) |
-| `types --add LABEL --describe TEXT [--occurrence] [--field LABEL[:text\|list\|enum[:A,B]]]` | adds a simple type of the world's own, with a generated prompt; `--remove T` takes it out |
+| `types --add LABEL --describe TEXT [--occurrence] [--field LABEL[:text\|list\|enum[:A,B]][>TYPE,TYPE]] [--fields-file F]` | adds a type of the world's own, with a generated prompt. `>characters` makes a field's value a link to characters (a relation named after the field); `--fields-file` takes a YAML list of fields with `link`, `edge`, `required` and `describe`. `--remove T` takes it out |
+| `types --change T [--label L] [--describe TEXT] [--field ...] [--fields-file F]` | changes a type added for this world; fields given replace all of its fields (**the next update extracts it again, paid**) |
+| `types --show T` / `--estimate T` | the type as saved and the prompt the model gets / what extracting it from every chosen note would send, with no model call |
+| `types --try T --note PATH [--note PATH]` | extracts the type from 1–3 notes and prints what it found (**paid**); cached, so the next update reuses it if the type is unchanged |
 | `fix list` / `fix undo ID` | corrections and whether each still applies; remove one |
 | `fix delete-fact FACT_ID` | removes a wrong fact (`#fN`) |
 | `fix add-fact TEXT --name N` | records something the notes don't say, as the user's words |
